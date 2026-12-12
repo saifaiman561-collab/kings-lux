@@ -1,0 +1,14 @@
+{
+  "projects": {
+    "default": "kenz-lux"
+  },
+  "targets": {
+    "kenz-lux": {
+      "hosting": {
+        "production": [
+          "kenz-lux"
+        ]
+      }
+    }
+  }
+}

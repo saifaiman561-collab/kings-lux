@@ -1,0 +1,458 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "A luxury item in the Kings Lux Store catalog with multi-image gallery, discount & coupon pricing, variant options, and inventory stock.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable document ID for the product",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the luxury product",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "description": {
+          "type": "string",
+          "description": "Detailed product description",
+          "minLength": 0,
+          "maxLength": 4000
+        },
+        "images": {
+          "type": "array",
+          "description": "Ordered gallery image URLs or compressed WebP data URLs",
+          "items": {
+            "type": "string"
+          }
+        },
+        "categoryId": {
+          "type": "string",
+          "description": "Category identifier",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "price": {
+          "type": "number",
+          "description": "Current selling price in store currency"
+        },
+        "originalPrice": {
+          "type": "number",
+          "description": "Original price before discount (0 when none)"
+        },
+        "discountPercent": {
+          "type": "number",
+          "description": "Explicit discount percentage (0-95)"
+        },
+        "couponCode": {
+          "type": "string",
+          "description": "Optional product-specific coupon code",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "couponPrice": {
+          "type": "number",
+          "description": "Discounted price when couponCode is applied"
+        },
+        "rating": {
+          "type": "number",
+          "description": "Product star rating (0-5)"
+        },
+        "reviewsCount": {
+          "type": "number",
+          "description": "Number of customer reviews"
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether product is marked as featured"
+        },
+        "visible": {
+          "type": "boolean",
+          "description": "Whether product is publicly visible in storefront"
+        },
+        "stock": {
+          "type": "number",
+          "description": "Available inventory units"
+        },
+        "options": {
+          "type": "array",
+          "description": "Variant option groups (color, size, etc.)",
+          "items": {
+            "type": "object"
+          }
+        },
+        "authorId": {
+          "type": "string",
+          "description": "UID of the admin who created the product",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "images",
+        "categoryId",
+        "price",
+        "originalPrice",
+        "discountPercent",
+        "couponCode",
+        "couponPrice",
+        "rating",
+        "reviewsCount",
+        "featured",
+        "visible",
+        "stock",
+        "options",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "A customer order with 50 EGP upfront Vodafone Cash delivery fee, COD product balance, and transfer receipt verification.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated customer who placed the order",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Full recipient name",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "customerPhone": {
+          "type": "string",
+          "description": "Recipient phone number for courier delivery",
+          "minLength": 8,
+          "maxLength": 24
+        },
+        "governorate": {
+          "type": "string",
+          "description": "Egyptian governorate",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "cityArea": {
+          "type": "string",
+          "description": "City or district/area",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "shippingAddress": {
+          "type": "string",
+          "description": "Detailed street and building delivery address",
+          "minLength": 5,
+          "maxLength": 300
+        },
+        "items": {
+          "type": "array",
+          "description": "Structured ordered items list",
+          "items": {
+            "type": "object"
+          }
+        },
+        "itemsSummary": {
+          "type": "string",
+          "description": "Formatted summary of ordered items",
+          "minLength": 3,
+          "maxLength": 1000
+        },
+        "itemCount": {
+          "type": "number",
+          "description": "Total number of items in the order"
+        },
+        "subtotal": {
+          "type": "number",
+          "description": "Order products subtotal (paid on delivery)"
+        },
+        "shippingFee": {
+          "type": "number",
+          "description": "Fixed 50 EGP delivery fee (paid upfront via Vodafone Cash)"
+        },
+        "totalAmount": {
+          "type": "number",
+          "description": "Total order value including 50 EGP delivery"
+        },
+        "ageConfirmed": {
+          "type": "boolean",
+          "description": "Confirmation that customer is 18+ and accepts legal terms"
+        },
+        "transferSenderName": {
+          "type": "string",
+          "description": "Sender name for the 50 EGP Vodafone Cash transfer",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "transferReference": {
+          "type": "string",
+          "description": "Vodafone Cash transaction reference ID or sender phone",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "transferReceiptUrl": {
+          "type": "string",
+          "description": "Firebase Storage URL of the uploaded transfer receipt image",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "transferReviewStatus": {
+          "type": "string",
+          "description": "Admin verification state for the 50 EGP transfer",
+          "enum": ["pending_payment", "pending_review", "approved", "rejected"]
+        },
+        "rejectionReason": {
+          "type": "string",
+          "description": "Admin reason if the order or transfer was rejected",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "description": "Order processing lifecycle status",
+          "enum": [
+            "بانتظار دفع رسوم التوصيل",
+            "بانتظار مراجعة التحويل",
+            "تم قبول التحويل",
+            "الطلب مؤكد",
+            "جاري التجهيز",
+            "تم الشحن",
+            "تم التسليم",
+            "ملغي أو مرفوض",
+            "قيد انتظار تحويل رسوم الشحن",
+            "تم تأكيد تحويل الشحن",
+            "خرجت للتوصيل",
+            "ملغي"
+          ]
+        },
+        "createdAtText": {
+          "type": "string",
+          "description": "Formatted timestamp string for display",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when order was placed"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when order was last updated"
+        }
+      },
+      "required": [
+        "userId",
+        "customerName",
+        "customerPhone",
+        "shippingAddress",
+        "itemsSummary",
+        "itemCount",
+        "subtotal",
+        "shippingFee",
+        "totalAmount",
+        "ageConfirmed",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Live store wallet configuration and shipping settings editable by admin.",
+      "type": "object",
+      "properties": {
+        "vodafoneCashNumber": {
+          "type": "string",
+          "description": "Active Egyptian Vodafone Cash wallet phone number",
+          "pattern": "^01[0125][0-9]{8}$"
+        },
+        "walletHolderName": {
+          "type": "string",
+          "description": "Display holder name for the store wallet",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "instaPayAddress": {
+          "type": "string",
+          "description": "Store InstaPay handle",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "shippingFee": {
+          "type": "number",
+          "description": "Fixed delivery fee (50 EGP)"
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Admin identifier who updated settings",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of settings update"
+        }
+      },
+      "required": [
+        "vodafoneCashNumber",
+        "walletHolderName",
+        "instaPayAddress",
+        "shippingFee",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator membership document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Administrator user UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified administrator email",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when admin record was created"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "AttendanceLog": {
+      "title": "AttendanceLog",
+      "description": "Staff and admin shift attendance check-in/check-out log entry.",
+      "type": "object",
+      "properties": {
+        "staffName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "roleTitle": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "date": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "checkInTime": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "checkOutTime": { "type": "string", "minLength": 0, "maxLength": 16 },
+        "status": { "type": "string", "enum": ["حاضر", "انصراف", "متأخر", "مأمورية", "إجازة"] },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffName", "roleTitle", "date", "checkInTime", "checkOutTime", "status", "notes", "authorId", "createdAt", "updatedAt"]
+    },
+    "FileLog": {
+      "title": "FileLog",
+      "description": "Document and file upload audit log linked to Firebase Storage.",
+      "type": "object",
+      "properties": {
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "category": { "type": "string", "enum": ["مستند شحن", "فاتورة طلب", "صورة منتج", "عقد وتصريح", "ملف عام"] },
+        "fileType": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "fileSize": { "type": "number" },
+        "storagePath": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "downloadUrl": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "uploadedBy": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "relatedNote": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fileName", "category", "fileType", "fileSize", "storagePath", "downloadUrl", "uploadedBy", "relatedNote", "authorId", "createdAt", "updatedAt"]
+    },
+    "StoreCmsConfig": {
+      "title": "StoreCmsConfig",
+      "description": "Shared real-time store configuration (settings, banners, categories, home blocks, static pages, gift modal, and localized UI strings) stored in /settings/store_cms.",
+      "type": "object",
+      "properties": {
+        "general": { "type": "object" },
+        "cardVisibility": { "type": "object" },
+        "homeSections": { "type": "array", "items": { "type": "object" } },
+        "bottomNav": { "type": "array", "items": { "type": "object" } },
+        "headerIcons": { "type": "array", "items": { "type": "object" } },
+        "banners": { "type": "array", "items": { "type": "object" } },
+        "categories": { "type": "array", "items": { "type": "object" } },
+        "homeBlocks": { "type": "array", "items": { "type": "object" } },
+        "staticPages": { "type": "array", "items": { "type": "object" } },
+        "giftModal": { "type": "object" },
+        "accountGroups": { "type": "array", "items": { "type": "object" } },
+        "texts": { "type": "object" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "general",
+        "cardVisibility",
+        "homeSections",
+        "bottomNav",
+        "headerIcons",
+        "banners",
+        "categories",
+        "homeBlocks",
+        "staticPages",
+        "giftModal",
+        "accountGroups",
+        "texts",
+        "updatedBy",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Catalog of luxury products with multi-image gallery, discount & coupon pricing, and stock"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders with upfront Vodafone Cash delivery fee verification and COD/wallet balance"
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Store configuration documents (store for wallet/fee and store_cms for live storefront CMS layout)"
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted administrator registry for RBAC verification"
+    },
+    "/attendance_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AttendanceLog" },
+      "description": "Staff and admin shift attendance check-in and check-out logs"
+    },
+    "/file_logs/{fileId}": {
+      "schema": { "$ref": "#/entities/FileLog" },
+      "description": "Uploaded file and document audit log entries stored in Firebase Storage"
+    }
+  }
+}

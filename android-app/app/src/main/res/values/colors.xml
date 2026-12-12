@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="kings_bg">#07060A</color>
+    <color name="kings_surface">#140C12</color>
+    <color name="kings_gold">#F0C14B</color>
+    <color name="kings_magenta">#FF2D78</color>
+    <color name="kings_text">#FFF6E8</color>
+</resources>

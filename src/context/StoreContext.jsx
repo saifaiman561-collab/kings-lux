@@ -1,0 +1,1256 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  browserPopupRedirectResolver,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  auth,
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  db,
+  googleProvider,
+  OperationType,
+} from '../firebase/config';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { DEFAULT_STORE_DATA, BRAND_IDENTITY_IMAGE } from '../data/defaultStoreData';
+import {
+  ORDER_STATUS_LABELS,
+  applyAdminTransferDecision,
+  calculateOrderPaymentBreakdown,
+  deleteCmsEntry,
+  evaluateCartCoupon,
+  normalizeAdminPasscode,
+  normalizeStoreCmsData,
+} from '../utils/cmsLogic';
+import {
+  estimateDocPayloadBytes,
+  firestoreDocToProduct,
+  sanitizeProductFields,
+  uploadProductImageSmart,
+} from '../utils/firestoreProducts';
+
+const CMS_STORAGE_KEY = 'kings_lux_cms_v2';
+const CART_STORAGE_KEY = 'kings_lux_cart_v2';
+const FAV_STORAGE_KEY = 'kings_lux_favorites_v2';
+const ORDERS_STORAGE_KEY = 'kings_lux_orders_v2';
+const PROFILE_STORAGE_KEY = 'kings_lux_profile_v2';
+const EXTRAS_STORAGE_KEY = 'kings_lux_account_extras_v2';
+const ADMIN_AUTH_KEY = 'kings_lux_admin_unlocked_v2';
+const GIFT_SESSION_KEY = 'kings_lux_gift_dismissed_ver';
+
+const StoreContext = createContext(null);
+
+function safeLoadJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function logFirestoreContext(error, operationType, path) {
+  const errInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authInfo: {
+      userId: auth.currentUser?.uid || null,
+      email: auth.currentUser?.email || null,
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+    },
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  return errInfo;
+}
+
+function decodeFirestoreRestValue(val) {
+  if (!val || typeof val !== 'object') return null;
+  if ('stringValue' in val) return val.stringValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) {
+    const ms = Date.parse(val.timestampValue);
+    return Number.isFinite(ms) ? ms : Date.now();
+  }
+  if ('arrayValue' in val) {
+    const arr = val.arrayValue?.values || [];
+    return arr.map((item) => decodeFirestoreRestValue(item));
+  }
+  if ('mapValue' in val) {
+    return decodeFirestoreRestFields(val.mapValue?.fields || {});
+  }
+  return null;
+}
+
+function decodeFirestoreRestFields(fields) {
+  if (!fields || typeof fields !== 'object') return {};
+  const out = {};
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = decodeFirestoreRestValue(v);
+  }
+  return out;
+}
+
+function getFirestoreRestBaseUrl() {
+  const projectId = firebaseConfig?.projectId;
+  const dbId = firebaseConfig?.firestoreDatabaseId || '(default)';
+  if (!projectId) return null;
+  return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${dbId}/documents`;
+}
+
+export function StoreProvider({ children }) {
+  const [cmsConfig, setCmsConfig] = useState(() => {
+    const saved = safeLoadJson(CMS_STORAGE_KEY, null);
+    if (!saved) return DEFAULT_STORE_DATA;
+    const normalized = normalizeStoreCmsData(saved);
+    return { ...normalized, products: [] };
+  });
+
+  const [firestoreProducts, setFirestoreProducts] = useState([]);
+  const [productsLoading, setProductsLoading] = useState(true);
+  const [productsError, setProductsError] = useState('');
+  const [productSaving, setProductSaving] = useState(false);
+
+  const [firebaseUser, setFirebaseUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [isDbAdminDoc, setIsDbAdminDoc] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMessage, setAuthMessage] = useState('');
+
+  const [cart, setCart] = useState(() => safeLoadJson(CART_STORAGE_KEY, []));
+  const [appliedCoupon, setAppliedCoupon] = useState('');
+  const [favorites, setFavorites] = useState(() => safeLoadJson(FAV_STORAGE_KEY, []));
+  const [orders, setOrders] = useState(() => safeLoadJson(ORDERS_STORAGE_KEY, []));
+
+  const [profile, setProfile] = useState(() =>
+    safeLoadJson(PROFILE_STORAGE_KEY, {
+      name: 'عميل Kings Lux',
+      phone: '01000000000',
+      avatarUrl: BRAND_IDENTITY_IMAGE,
+      language: 'العربية',
+    })
+  );
+
+  const [accountExtras, setAccountExtras] = useState(() =>
+    safeLoadJson(EXTRAS_STORAGE_KEY, {
+      returns: [],
+      reviews: [],
+      walletBalance: 0,
+      cards: [],
+      addresses: [],
+    })
+  );
+
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
+  const [cmsDirty, setCmsDirty] = useState(false);
+  const [cmsSaving, setCmsSaving] = useState(false);
+
+  const [giftModalOpen, setGiftModalOpen] = useState(false);
+  const [storageError, setStorageError] = useState('');
+  const [onlineReconnectTick, setOnlineReconnectTick] = useState(0);
+  const pendingCmsSyncRef = useRef(null);
+  const lastRemoteCmsHashRef = useRef('');
+  const lastLocalSavedCmsRef = useRef(
+    (() => {
+      try {
+        return localStorage.getItem(CMS_STORAGE_KEY) || '';
+      } catch {
+        return '';
+      }
+    })()
+  );
+  const cmsConfigRef = useRef(cmsConfig);
+  cmsConfigRef.current = cmsConfig;
+
+  const isFirebaseAdmin = useMemo(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified) return false;
+    return (
+      firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL ||
+      isDbAdminDoc
+    );
+  }, [firebaseUser, isDbAdminDoc]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.removeItem(ADMIN_AUTH_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Listen to Firebase Authentication state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (user && user.emailVerified && user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
+        try {
+          const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+          setIsDbAdminDoc(adminSnap.exists());
+        } catch {
+          setIsDbAdminDoc(false);
+        }
+      } else {
+        setIsDbAdminDoc(false);
+      }
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
+
+  // Re-attach Firestore listeners automatically when network returns online
+  useEffect(() => {
+    const handleOnline = () => setOnlineReconnectTick((n) => n + 1);
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, []);
+
+  // Real-time Firestore listener for /products collection (starts immediately without blocking on auth)
+  useEffect(() => {
+    let cancelled = false;
+    let settled = false;
+    const controller = new AbortController();
+
+    setProductsLoading((prev) => (firestoreProducts.length === 0 ? true : prev));
+    setProductsError('');
+
+    const productsQuery = isFirebaseAdmin
+      ? query(collection(db, 'products'), limit(200))
+      : query(collection(db, 'products'), where('visible', '==', true), limit(200));
+
+    const fallbackTimer = window.setTimeout(async () => {
+      if (cancelled || settled) return;
+      const baseUrl = getFirestoreRestBaseUrl();
+      if (!baseUrl) return;
+      try {
+        const headers = {};
+        if (firebaseUser) {
+          const token = await firebaseUser.getIdToken().catch(() => '');
+          if (token) headers.Authorization = `Bearer ${token}`;
+        }
+        const res = isFirebaseAdmin
+          ? await fetch(`${baseUrl}/products?pageSize=200`, {
+              signal: controller.signal,
+              headers,
+            })
+          : await fetch(`${baseUrl}:runQuery`, {
+              method: 'POST',
+              signal: controller.signal,
+              headers: {
+                ...headers,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                structuredQuery: {
+                  from: [{ collectionId: 'products' }],
+                  where: {
+                    fieldFilter: {
+                      field: { fieldPath: 'visible' },
+                      op: 'EQUAL',
+                      value: { booleanValue: true },
+                    },
+                  },
+                  limit: 200,
+                },
+              }),
+            });
+        if (!res.ok || cancelled || settled) return;
+        const json = await res.json();
+        const docs = Array.isArray(json)
+          ? json.map((entry) => entry?.document).filter(Boolean)
+          : Array.isArray(json?.documents)
+            ? json.documents
+            : [];
+        const items = docs
+          .map((d) => {
+            const docId = String(d.name || '').split('/').pop() || '';
+            const data = decodeFirestoreRestFields(d.fields);
+            return firestoreDocToProduct(docId, data);
+          })
+          .filter((item) => (isFirebaseAdmin ? true : item.visible !== false));
+        items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        if (!cancelled && !settled) {
+          setFirestoreProducts(items);
+          setProductsLoading(false);
+          setProductsError('');
+        }
+      } catch {
+        // Silent REST fallback retry; primary onSnapshot remains active
+      }
+    }, 1400);
+
+    const unsub = onSnapshot(
+      productsQuery,
+      (snapshot) => {
+        settled = true;
+        window.clearTimeout(fallbackTimer);
+        const items = snapshot.docs.map((docSnap) =>
+          firestoreDocToProduct(docSnap.id, docSnap.data())
+        );
+        items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setFirestoreProducts(items);
+        setProductsLoading(false);
+        setProductsError('');
+      },
+      (err) => {
+        settled = true;
+        window.clearTimeout(fallbackTimer);
+        logFirestoreContext(err, OperationType.LIST, 'products');
+        setProductsLoading(false);
+        setProductsError('تعذر تحميل المنتجات من قاعدة البيانات. يرجى المحاولة مجدداً.');
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(fallbackTimer);
+      controller.abort();
+      unsub();
+    };
+  }, [isFirebaseAdmin, firebaseUser?.uid, onlineReconnectTick]);
+
+  // Real-time Firestore listener for /settings/store_cms (starts immediately on mount)
+  useEffect(() => {
+    let cancelled = false;
+    let settled = false;
+    const controller = new AbortController();
+
+    const fallbackTimer = window.setTimeout(async () => {
+      if (cancelled || settled) return;
+      const baseUrl = getFirestoreRestBaseUrl();
+      if (!baseUrl) return;
+      try {
+        const res = await fetch(`${baseUrl}/settings/store_cms`, {
+          signal: controller.signal,
+        });
+        if (!res.ok || cancelled || settled) return;
+        const json = await res.json();
+        if (!json?.fields || cancelled || settled) return;
+        const data = decodeFirestoreRestFields(json.fields);
+        const normalized = normalizeStoreCmsData(data);
+        const { products: _ignored, ...restConfig } = normalized;
+        const nextHash = JSON.stringify(restConfig);
+        if (nextHash === lastRemoteCmsHashRef.current) return;
+        lastRemoteCmsHashRef.current = nextHash;
+        setCmsConfig({ ...normalized, products: [] });
+      } catch {
+        // Silent REST fallback retry; primary onSnapshot remains active
+      }
+    }, 1400);
+
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'store_cms'),
+      (snap) => {
+        settled = true;
+        window.clearTimeout(fallbackTimer);
+        if (!snap.exists()) return;
+        const data = snap.data();
+        const normalized = normalizeStoreCmsData(data);
+        const { products: _ignored, ...restConfig } = normalized;
+        const nextHash = JSON.stringify(restConfig);
+        if (nextHash === lastRemoteCmsHashRef.current) return;
+        lastRemoteCmsHashRef.current = nextHash;
+        setCmsConfig({ ...normalized, products: [] });
+      },
+      (err) => {
+        settled = true;
+        window.clearTimeout(fallbackTimer);
+        logFirestoreContext(err, OperationType.GET, 'settings/store_cms');
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(fallbackTimer);
+      controller.abort();
+      unsub();
+    };
+  }, [onlineReconnectTick]);
+
+  // Combined live CMS object (config + real-time Firestore products)
+  const cms = useMemo(
+    () => ({
+      ...cmsConfig,
+      products: firestoreProducts,
+    }),
+    [cmsConfig, firestoreProducts]
+  );
+
+  // Cache only non-product CMS layout/settings locally for fast shell paint (skip redundant writes)
+  useEffect(() => {
+    try {
+      const { products: _omitProducts, ...shellConfig } = cmsConfig;
+      const serialized = JSON.stringify({ ...shellConfig, products: [] });
+      if (serialized === lastLocalSavedCmsRef.current) return;
+      localStorage.setItem(CMS_STORAGE_KEY, serialized);
+      lastLocalSavedCmsRef.current = serialized;
+      setStorageError('');
+    } catch {
+      setStorageError(
+        'تم الوصول إلى الحد الأقصى لمساحة التخزين المحلية في المتصفح؛ سيتم حفظ المنتجات عبر قاعدة البيانات.'
+      );
+    }
+  }, [cmsConfig]);
+
+  // Instant cross-tab local sync when CMS settings are saved in another tab on the same origin
+  useEffect(() => {
+    const applyExternalSerializedCms = (rawValue) => {
+      if (!rawValue) return;
+      try {
+        const parsed = JSON.parse(rawValue);
+        const normalized = normalizeStoreCmsData(parsed);
+        const { products: _omit, ...restConfig } = normalized;
+        const incomingHash = JSON.stringify(restConfig);
+        const { products: _currOmit, ...currRest } = cmsConfigRef.current;
+        if (incomingHash === JSON.stringify(currRest)) return;
+        setCmsConfig({ ...normalized, products: [] });
+      } catch {
+        // ignore malformed storage payloads
+      }
+    };
+
+    const handleStorage = (e) => {
+      if (e.key === CMS_STORAGE_KEY && e.newValue) {
+        applyExternalSerializedCms(e.newValue);
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+
+    let channel = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel('kings_lux_cms_sync');
+      channel.onmessage = (event) => {
+        if (event?.data?.type === 'CMS_UPDATED' && typeof event.data.payload === 'string') {
+          applyExternalSerializedCms(event.data.payload);
+        }
+      };
+    }
+
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      if (channel) channel.close();
+    };
+  }, []);
+
+  // Apply dynamic general theme variables to :root
+  useEffect(() => {
+    const root = document.documentElement;
+    if (cmsConfig.general.bgColor) root.style.setProperty('--bg', cmsConfig.general.bgColor);
+    if (cmsConfig.general.surfaceColor)
+      root.style.setProperty('--surface', cmsConfig.general.surfaceColor);
+    if (cmsConfig.general.primaryGold) root.style.setProperty('--gold', cmsConfig.general.primaryGold);
+    if (cmsConfig.general.accentMagenta)
+      root.style.setProperty('--magenta', cmsConfig.general.accentMagenta);
+  }, [cmsConfig.general]);
+
+  // Auto-open Gift Modal once per sessionVersion when enabled
+  useEffect(() => {
+    if (!cmsConfig.giftModal?.enabled) return undefined;
+    try {
+      const dismissedVer = Number(sessionStorage.getItem(GIFT_SESSION_KEY) || 0);
+      if (dismissedVer !== Number(cmsConfig.giftModal.sessionVersion || 1)) {
+        const timer = window.setTimeout(() => {
+          setGiftModalOpen(true);
+        }, 550);
+        return () => window.clearTimeout(timer);
+      }
+    } catch {
+      // ignore
+    }
+    return undefined;
+  }, [cmsConfig.giftModal?.enabled, cmsConfig.giftModal?.sessionVersion]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    } catch {
+      // ignore
+    }
+  }, [cart]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(favorites));
+    } catch {
+      // ignore
+    }
+  }, [favorites]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
+    } catch {
+      // ignore
+    }
+  }, [orders]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+    } catch {
+      // ignore
+    }
+  }, [profile]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(EXTRAS_STORAGE_KEY, JSON.stringify(accountExtras));
+    } catch {
+      // ignore
+    }
+  }, [accountExtras]);
+
+  const t = useCallback(
+    (key) => {
+      return cmsConfig.texts?.[key] ?? key;
+    },
+    [cmsConfig.texts]
+  );
+
+  const openGiftModal = useCallback(() => {
+    setGiftModalOpen(true);
+  }, []);
+
+  const dismissGiftModal = useCallback(() => {
+    setGiftModalOpen(false);
+    try {
+      sessionStorage.setItem(GIFT_SESSION_KEY, String(cmsConfig.giftModal?.sessionVersion || 1));
+    } catch {
+      // ignore
+    }
+  }, [cmsConfig.giftModal?.sessionVersion]);
+
+  const toggleFavorite = useCallback((productId) => {
+    setFavorites((prev) =>
+      prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
+    );
+  }, []);
+
+  const addToCart = useCallback((product, selectedOptions = {}, quantity = 1) => {
+    if (!product || Number(product.stock) <= 0) return;
+    const optionKey = JSON.stringify(selectedOptions || {});
+    setCart((prev) => {
+      const idx = prev.findIndex(
+        (item) => item.productId === product.id && item.optionKey === optionKey
+      );
+      const maxStock = Math.max(1, Number(product.stock) || 1);
+      if (idx >= 0) {
+        return prev.map((item, i) =>
+          i === idx
+            ? { ...item, quantity: Math.min(maxStock, item.quantity + quantity) }
+            : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          productId: product.id,
+          optionKey,
+          selectedOptions,
+          quantity: Math.min(maxStock, Math.max(1, quantity)),
+        },
+      ];
+    });
+  }, []);
+
+  const updateCartQty = useCallback(
+    (productId, optionKey, nextQty) => {
+      const prod = firestoreProducts.find((p) => p.id === productId);
+      const maxStock = Math.max(1, Number(prod?.stock) || 99);
+      if (nextQty <= 0) {
+        setCart((prev) =>
+          prev.filter((i) => !(i.productId === productId && i.optionKey === optionKey))
+        );
+        return;
+      }
+      setCart((prev) =>
+        prev.map((i) =>
+          i.productId === productId && i.optionKey === optionKey
+            ? { ...i, quantity: Math.min(maxStock, nextQty) }
+            : i
+        )
+      );
+    },
+    [firestoreProducts]
+  );
+
+  const removeFromCart = useCallback((productId, optionKey) => {
+    setCart((prev) =>
+      prev.filter((i) => !(i.productId === productId && i.optionKey === optionKey))
+    );
+  }, []);
+
+  const clearCart = useCallback(() => {
+    setCart([]);
+    setAppliedCoupon('');
+  }, []);
+
+  const resolvedCartItems = useMemo(() => {
+    return cart
+      .map((entry) => {
+        const product = firestoreProducts.find((p) => p.id === entry.productId && p.visible);
+        if (!product) return null;
+        return { ...entry, product };
+      })
+      .filter(Boolean);
+  }, [cart, firestoreProducts]);
+
+  const cartSummary = useMemo(() => {
+    const itemCount = resolvedCartItems.reduce((s, i) => s + i.quantity, 0);
+    const subtotal = resolvedCartItems.reduce((s, i) => s + i.product.price * i.quantity, 0);
+    const couponEval = evaluateCartCoupon(resolvedCartItems, appliedCoupon, cmsConfig.giftModal);
+    const discountAmount = couponEval.valid ? couponEval.discountAmount : 0;
+    const shippingFee =
+      resolvedCartItems.length > 0 ? Number(cmsConfig.general.shippingFee || 0) : 0;
+    const total = Math.max(0, subtotal - discountAmount + shippingFee);
+    return {
+      itemCount,
+      subtotal,
+      discountAmount,
+      shippingFee,
+      total,
+      appliedCouponValid: couponEval.valid,
+      appliedCode: couponEval.appliedCode,
+    };
+  }, [resolvedCartItems, appliedCoupon, cmsConfig.general.shippingFee, cmsConfig.giftModal]);
+
+  const placeOrder = useCallback(
+    (customerInfo) => {
+      if (resolvedCartItems.length === 0) return null;
+      const productPaymentMethod =
+        customerInfo.productPaymentMethod === 'vodafone_cash' ? 'vodafone_cash' : 'cod';
+      const breakdown = calculateOrderPaymentBreakdown(
+        cartSummary.subtotal,
+        cartSummary.discountAmount,
+        cartSummary.shippingFee,
+        productPaymentMethod
+      );
+      const productsPaymentStatus =
+        productPaymentMethod === 'cod'
+          ? 'on_delivery'
+          : customerInfo.productsProofImage
+            ? 'pending_review'
+            : 'awaiting_payment';
+
+      const newOrder = {
+        id: `KL-${Math.floor(10000 + Math.random() * 89999)}`,
+        createdAt: new Date().toLocaleString('ar-EG'),
+        status: ORDER_STATUS_LABELS.PENDING_PAYMENT_REVIEW,
+        customerName: customerInfo.name,
+        customerPhone: customerInfo.phone,
+        city: customerInfo.city,
+        address: customerInfo.address,
+        items: resolvedCartItems.map((i) => ({
+          productId: i.product.id,
+          name: i.product.name,
+          image: i.product.images?.[0] || '',
+          price: i.product.price,
+          quantity: i.quantity,
+          selectedOptions: i.selectedOptions,
+        })),
+        subtotal: cartSummary.subtotal,
+        discountAmount: cartSummary.discountAmount,
+        productsAmount: breakdown.productsAmount,
+        shippingFee: breakdown.shippingFee,
+        total: breakdown.total,
+        couponCode: cartSummary.appliedCode,
+        productPaymentMethod,
+        shippingPaymentStatus: 'pending_review',
+        productsPaymentStatus,
+        transferSenderPhone: customerInfo.transferSenderPhone || '',
+        transferReference: customerInfo.transferReference || '',
+        shippingProofImage: customerInfo.shippingProofImage || '',
+        productsProofImage: customerInfo.productsProofImage || '',
+        walletNumberUsed:
+          cmsConfig.general.vodafoneCashNumber || cmsConfig.general.supportPhone || '',
+        adminReviewNote: '',
+      };
+      setOrders((prev) => [newOrder, ...prev]);
+      clearCart();
+      return newOrder;
+    },
+    [
+      resolvedCartItems,
+      cartSummary,
+      cmsConfig.general.vodafoneCashNumber,
+      cmsConfig.general.supportPhone,
+      clearCart,
+    ]
+  );
+
+  const reviewOrder = useCallback((orderId, decision, payload) => {
+    setOrders((prev) =>
+      prev.map((ord) =>
+        ord.id === orderId ? applyAdminTransferDecision(ord, decision, payload) : ord
+      )
+    );
+  }, []);
+
+  const resubmitOrderProof = useCallback((orderId, proofPayload) => {
+    setOrders((prev) =>
+      prev.map((ord) =>
+        ord.id === orderId
+          ? {
+              ...ord,
+              ...proofPayload,
+              shippingPaymentStatus: 'pending_review',
+              status: ORDER_STATUS_LABELS.PENDING_PAYMENT_REVIEW,
+              adminReviewNote: '',
+            }
+          : ord
+      )
+    );
+  }, []);
+
+  const deleteOrder = useCallback((orderId) => {
+    setOrders((prev) => prev.filter((ord) => ord.id !== orderId));
+  }, []);
+
+  const persistCmsPayloadToFirestore = useCallback(
+    async (configToSave, forceWrite = false) => {
+      const { products: _dropProducts, ...restConfig } = configToSave;
+      const hash = JSON.stringify(restConfig);
+
+      try {
+        const serialized = JSON.stringify({ ...restConfig, products: [] });
+        localStorage.setItem(CMS_STORAGE_KEY, serialized);
+        if (typeof BroadcastChannel !== 'undefined') {
+          const channel = new BroadcastChannel('kings_lux_cms_sync');
+          channel.postMessage({ type: 'CMS_UPDATED', payload: serialized });
+          channel.close();
+        }
+        setStorageError('');
+      } catch {
+        setStorageError(
+          'تم الوصول إلى الحد الأقصى لمساحة التخزين المحلية في المتصفح؛ سيتم حفظ التعديلات عبر قاعدة البيانات.'
+        );
+      }
+
+      if (!isFirebaseAdmin || !firebaseUser?.uid) {
+        setCmsDirty(false);
+        return { ok: true, cloudSynced: false };
+      }
+
+      if (!forceWrite && hash === lastRemoteCmsHashRef.current) {
+        setCmsDirty(false);
+        return { ok: true, cloudSynced: true };
+      }
+
+      const payload = {
+        general: restConfig.general,
+        cardVisibility: restConfig.cardVisibility,
+        homeSections: (restConfig.homeSections || []).slice(0, 10),
+        bottomNav: (restConfig.bottomNav || []).slice(0, 12),
+        headerIcons: (restConfig.headerIcons || []).slice(0, 12),
+        banners: (restConfig.banners || []).slice(0, 25),
+        categories: (restConfig.categories || []).slice(0, 40),
+        homeBlocks: (restConfig.homeBlocks || []).slice(0, 40),
+        staticPages: (restConfig.staticPages || []).slice(0, 30),
+        giftModal: restConfig.giftModal,
+        accountGroups: (restConfig.accountGroups || []).slice(0, 20),
+        texts: restConfig.texts,
+        updatedBy: firebaseUser.email || firebaseUser.uid,
+        updatedAt: serverTimestamp(),
+      };
+
+      if (estimateDocPayloadBytes(payload) > 920000) {
+        const msg = 'حجم بيانات الإعدادات والبانرات كبير جداً؛ يرجى استخدام صور أصغر حجماً.';
+        setStorageError(msg);
+        return { ok: false, error: msg };
+      }
+
+      try {
+        await setDoc(doc(db, 'settings', 'store_cms'), payload);
+        lastRemoteCmsHashRef.current = hash;
+        setStorageError('');
+        setCmsDirty(false);
+        return { ok: true, cloudSynced: true };
+      } catch (err) {
+        logFirestoreContext(err, OperationType.WRITE, 'settings/store_cms');
+        return {
+          ok: false,
+          error: 'تعذر حفظ التغييرات في قاعدة البيانات. تأكد من صلاحيات حساب الإدارة واتصالك بالإنترنت.',
+        };
+      }
+    },
+    [isFirebaseAdmin, firebaseUser]
+  );
+
+  // Sync Store CMS configuration document (/settings/store_cms) cleanly when admin edits settings
+  const scheduleCmsCloudSync = useCallback(
+    (nextConfig) => {
+      if (!isFirebaseAdmin || !firebaseUser?.uid) return;
+      if (pendingCmsSyncRef.current) {
+        window.clearTimeout(pendingCmsSyncRef.current);
+      }
+      pendingCmsSyncRef.current = window.setTimeout(async () => {
+        pendingCmsSyncRef.current = null;
+        await persistCmsPayloadToFirestore(nextConfig, false);
+      }, 1200);
+    },
+    [isFirebaseAdmin, firebaseUser, persistCmsPayloadToFirestore]
+  );
+
+  const saveCmsChanges = useCallback(async () => {
+    if (pendingCmsSyncRef.current) {
+      window.clearTimeout(pendingCmsSyncRef.current);
+      pendingCmsSyncRef.current = null;
+    }
+    setCmsSaving(true);
+    try {
+      return await persistCmsPayloadToFirestore(cmsConfigRef.current, true);
+    } finally {
+      setCmsSaving(false);
+    }
+  }, [persistCmsPayloadToFirestore]);
+
+  // Admin CMS mutation methods — immediate UI state + debounced cloud sync
+  const updateCms = useCallback(
+    (updater) => {
+      setCmsDirty(true);
+      setCmsConfig((prev) => {
+        const rawNext = typeof updater === 'function' ? updater(prev) : updater;
+        const nextClean = { ...rawNext, products: [] };
+        cmsConfigRef.current = nextClean;
+        scheduleCmsCloudSync(nextClean);
+        return nextClean;
+      });
+    },
+    [scheduleCmsCloudSync]
+  );
+
+  // Firebase Product CRUD Operations
+  const createFirestoreProduct = useCallback(
+    async (initialData = {}) => {
+      if (!isFirebaseAdmin || !firebaseUser?.uid) {
+        throw new Error('ADMIN_AUTH_REQUIRED');
+      }
+      setProductSaving(true);
+      try {
+        const requestedId =
+          typeof initialData.id === 'string' && initialData.id.trim()
+            ? initialData.id.trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128)
+            : '';
+        const newId =
+          requestedId || `prd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const clean = sanitizeProductFields({
+          name: 'منتج جديد فاخر',
+          description: 'وصف تفصيلي للمنتج الجديد...',
+          images: [BRAND_IDENTITY_IMAGE],
+          categoryId: cmsConfig.categories?.[0]?.id || '',
+          price: 1500,
+          originalPrice: 1900,
+          discountPercent: 21,
+          couponCode: 'KING10',
+          couponPrice: 1350,
+          rating: 4.9,
+          reviewsCount: 12,
+          featured: false,
+          visible: true,
+          stock: 10,
+          options: [{ name: 'اللون', values: ['ذهبي', 'أسود'] }],
+          ...initialData,
+          id: newId,
+        });
+
+        const payload = {
+          ...clean,
+          id: clean.id,
+          authorId: firebaseUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+
+        if (estimateDocPayloadBytes(payload) > 900000) {
+          throw new Error('حجم صور المنتج يتجاوز الحد المسموح. يرجى تقليل عدد أو حجم الصور.');
+        }
+
+        await setDoc(doc(db, 'products', clean.id), payload);
+        return { ...clean, createdAt: Date.now() };
+      } catch (err) {
+        logFirestoreContext(err, OperationType.CREATE, 'products');
+        throw err;
+      } finally {
+        setProductSaving(false);
+      }
+    },
+    [isFirebaseAdmin, firebaseUser, cmsConfig.categories]
+  );
+
+  const updateFirestoreProduct = useCallback(
+    async (productId, patch) => {
+      if (!isFirebaseAdmin || !firebaseUser?.uid) {
+        throw new Error('ADMIN_AUTH_REQUIRED');
+      }
+      setProductSaving(true);
+      try {
+        const existing = firestoreProducts.find((p) => p.id === productId);
+        let baseData = existing;
+        if (!baseData) {
+          const snap = await getDoc(doc(db, 'products', productId));
+          if (!snap.exists()) throw new Error('المنتج غير موجود في قاعدة البيانات.');
+          baseData = firestoreDocToProduct(snap.id, snap.data());
+        }
+
+        const merged = { ...baseData, ...patch, id: productId };
+        const clean = sanitizeProductFields(merged);
+
+        const updatePayload = {
+          name: clean.name,
+          description: clean.description,
+          images: clean.images,
+          categoryId: clean.categoryId,
+          price: clean.price,
+          originalPrice: clean.originalPrice,
+          discountPercent: clean.discountPercent,
+          couponCode: clean.couponCode,
+          couponPrice: clean.couponPrice,
+          rating: clean.rating,
+          reviewsCount: clean.reviewsCount,
+          featured: clean.featured,
+          visible: clean.visible,
+          stock: clean.stock,
+          options: clean.options,
+          updatedAt: serverTimestamp(),
+        };
+
+        if (estimateDocPayloadBytes(updatePayload) > 900000) {
+          throw new Error('حجم صور المنتج يتجاوز الحد الأقصى لمستند قاعدة البيانات. احذف بعض الصور الكبيرة.');
+        }
+
+        await updateDoc(doc(db, 'products', productId), updatePayload);
+        return true;
+      } catch (err) {
+        logFirestoreContext(err, OperationType.UPDATE, `products/${productId}`);
+        throw err;
+      } finally {
+        setProductSaving(false);
+      }
+    },
+    [isFirebaseAdmin, firebaseUser, firestoreProducts]
+  );
+
+  const deleteFirestoreProduct = useCallback(
+    async (productId) => {
+      if (!isFirebaseAdmin || !firebaseUser?.uid) {
+        throw new Error('ADMIN_AUTH_REQUIRED');
+      }
+      setProductSaving(true);
+      try {
+        await deleteDoc(doc(db, 'products', productId));
+        setCmsConfig((prev) => {
+          const next = deleteCmsEntry(prev, { type: 'product', id: productId });
+          const cleanNext = { ...next, products: [] };
+          scheduleCmsCloudSync(cleanNext);
+          return cleanNext;
+        });
+        return true;
+      } catch (err) {
+        logFirestoreContext(err, OperationType.DELETE, `products/${productId}`);
+        throw err;
+      } finally {
+        setProductSaving(false);
+      }
+    },
+    [isFirebaseAdmin, firebaseUser, scheduleCmsCloudSync]
+  );
+
+  const uploadProductImagesToCloud = useCallback(
+    async (productId, files, onProgress) => {
+      const results = [];
+      const failedIndices = [];
+      let failedCount = 0;
+      const canUseStorage = Boolean(
+        isFirebaseAdmin && firebaseUser?.emailVerified
+      );
+
+      for (let i = 0; i < files.length; i += 1) {
+        try {
+          const url = await uploadProductImageSmart(productId, files[i], i, canUseStorage);
+          results.push(url);
+        } catch {
+          failedCount += 1;
+          failedIndices.push(i);
+        }
+        if (typeof onProgress === 'function') {
+          onProgress(i + 1, files.length);
+        }
+      }
+      return { uploaded: results, failedCount, failedIndices };
+    },
+    [isFirebaseAdmin, firebaseUser]
+  );
+
+  const exportCmsJson = useCallback(() => {
+    const blob = new Blob([JSON.stringify(cms, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kings-lux-store-cms-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [cms]);
+
+  const importCmsJson = useCallback(
+    (jsonText) => {
+      const parsed = JSON.parse(jsonText);
+      const normalized = normalizeStoreCmsData(parsed);
+      const clean = { ...normalized, products: [] };
+      cmsConfigRef.current = clean;
+      setCmsDirty(true);
+      setCmsConfig(clean);
+      scheduleCmsCloudSync(clean);
+    },
+    [scheduleCmsCloudSync]
+  );
+
+  const resetCmsDefaults = useCallback(() => {
+    const clean = { ...DEFAULT_STORE_DATA, products: [] };
+    cmsConfigRef.current = clean;
+    setCmsDirty(true);
+    setCmsConfig(clean);
+    scheduleCmsCloudSync(clean);
+  }, [scheduleCmsCloudSync]);
+
+  const unlockAdmin = useCallback(
+    (passcode) => {
+      const expected = normalizeAdminPasscode(cmsConfig.general.adminPassword || '191991');
+      const provided = normalizeAdminPasscode(passcode);
+      if (provided && provided === expected) {
+        setAdminUnlocked(true);
+        return true;
+      }
+      return false;
+    },
+    [cmsConfig.general.adminPassword]
+  );
+
+  const signInAdminWithGoogle = useCallback(async () => {
+    setAuthBusy(true);
+    setAuthMessage('');
+    try {
+      const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+      const user = result.user;
+      if (!user) return false;
+
+      let allowed = user.emailVerified && user.email === BOOTSTRAPPED_ADMIN_EMAIL;
+      if (!allowed && user.emailVerified) {
+        try {
+          const snap = await getDoc(doc(db, 'admins', user.uid));
+          allowed = snap.exists();
+          setIsDbAdminDoc(allowed);
+        } catch {
+          allowed = false;
+        }
+      }
+
+      if (!allowed) {
+        setAuthMessage(
+          `تم الدخول بحساب (${user.email || 'غير معروف'}) ولكنه غير مصرح له بصلاحيات الإدارة. يرجى استخدام البريد الإداري (${BOOTSTRAPPED_ADMIN_EMAIL}).`
+        );
+        return false;
+      }
+
+      setAuthMessage('تم ربط حساب الإدارة بنجاح — جميع التعديلات تُحفظ في قاعدة البيانات مباشرة.');
+      return true;
+    } catch (err) {
+      const code = err && typeof err === 'object' ? err.code : '';
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthMessage('تم إغلاق نافذة تسجيل الدخول.');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthMessage('تم حظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة لهذا الموقع ثم المحاولة مجدداً.');
+      } else if (code === 'auth/network-request-failed') {
+        setAuthMessage(
+          'تعذر الاتصال بنافذة Google بسبب قيود المتصفح أو ضعف الشبكة. جرّب فتح المتجر في تبويب متصفح مستقل أو استخدام متصفح Chrome.'
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthMessage('هذا النطاق غير مصرح له بتسجيل الدخول عبر Google في إعدادات Firebase Auth.');
+      } else {
+        setAuthMessage('تعذر تسجيل الدخول عبر Google. تأكد من السماح بالنوافذ المنبثقة.');
+      }
+      return false;
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const signOutAdminGoogle = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      await signOut(auth);
+      setIsDbAdminDoc(false);
+      setAuthMessage('');
+    } catch (err) {
+      console.error('Admin signOut error:', err);
+      setAuthMessage('تعذر تسجيل الخروج حالياً. حاول مرة أخرى.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const lockAdmin = useCallback(() => {
+    setAdminUnlocked(false);
+    try {
+      sessionStorage.removeItem(ADMIN_AUTH_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const resetCustomerSession = useCallback(() => {
+    setProfile({
+      name: 'عميل Kings Lux',
+      phone: '',
+      avatarUrl: BRAND_IDENTITY_IMAGE,
+      language: 'العربية',
+    });
+    setCart([]);
+    setFavorites([]);
+    setAppliedCoupon('');
+  }, []);
+
+  const contextValue = useMemo(
+    () => ({
+      cms,
+      t,
+      updateCms,
+      cmsDirty,
+      cmsSaving,
+      saveCmsChanges,
+      exportCmsJson,
+      importCmsJson,
+      resetCmsDefaults,
+      productsLoading,
+      productsError,
+      productSaving,
+      createFirestoreProduct,
+      updateFirestoreProduct,
+      deleteFirestoreProduct,
+      uploadProductImagesToCloud,
+      firebaseUser,
+      authReady,
+      isFirebaseAdmin,
+      authBusy,
+      authMessage,
+      signInAdminWithGoogle,
+      signOutAdminGoogle,
+      cart,
+      resolvedCartItems,
+      cartSummary,
+      appliedCoupon,
+      setAppliedCoupon,
+      addToCart,
+      updateCartQty,
+      removeFromCart,
+      clearCart,
+      favorites,
+      toggleFavorite,
+      orders,
+      placeOrder,
+      reviewOrder,
+      resubmitOrderProof,
+      deleteOrder,
+      profile,
+      setProfile,
+      accountExtras,
+      setAccountExtras,
+      giftModalOpen,
+      openGiftModal,
+      dismissGiftModal,
+      adminUnlocked,
+      unlockAdmin,
+      lockAdmin,
+      resetCustomerSession,
+      storageError,
+    }),
+    [
+      cms,
+      t,
+      updateCms,
+      cmsDirty,
+      cmsSaving,
+      saveCmsChanges,
+      exportCmsJson,
+      importCmsJson,
+      resetCmsDefaults,
+      productsLoading,
+      productsError,
+      productSaving,
+      createFirestoreProduct,
+      updateFirestoreProduct,
+      deleteFirestoreProduct,
+      uploadProductImagesToCloud,
+      firebaseUser,
+      authReady,
+      isFirebaseAdmin,
+      authBusy,
+      authMessage,
+      signInAdminWithGoogle,
+      signOutAdminGoogle,
+      cart,
+      resolvedCartItems,
+      cartSummary,
+      appliedCoupon,
+      addToCart,
+      updateCartQty,
+      removeFromCart,
+      clearCart,
+      favorites,
+      toggleFavorite,
+      orders,
+      placeOrder,
+      reviewOrder,
+      resubmitOrderProof,
+      deleteOrder,
+      profile,
+      accountExtras,
+      giftModalOpen,
+      openGiftModal,
+      dismissGiftModal,
+      adminUnlocked,
+      unlockAdmin,
+      lockAdmin,
+      resetCustomerSession,
+      storageError,
+    ]
+  );
+
+  return (
+    <StoreContext.Provider value={contextValue}>
+      {children}
+    </StoreContext.Provider>
+  );
+}
+
+export function useStore() {
+  const ctx = useContext(StoreContext);
+  if (!ctx) throw new Error('useStore must be used inside StoreProvider');
+  return ctx;
+}

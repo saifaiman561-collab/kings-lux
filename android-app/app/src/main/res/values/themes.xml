@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.KingsLuxStore" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/kings_bg</item>
+        <item name="android:statusBarColor">@color/kings_bg</item>
+        <item name="android:navigationBarColor">@color/kings_bg</item>
+        <item name="colorPrimary">@color/kings_gold</item>
+        <item name="colorAccent">@color/kings_magenta</item>
+    </style>
+</resources>

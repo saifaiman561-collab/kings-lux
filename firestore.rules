@@ -1,0 +1,550 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'saifaiman561@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isAllowedOrderStatus(status) {
+      return status is string && status in [
+        'بانتظار دفع رسوم التوصيل',
+        'بانتظار مراجعة التحويل',
+        'تم قبول التحويل',
+        'الطلب مؤكد',
+        'جاري التجهيز',
+        'تم الشحن',
+        'تم التسليم',
+        'ملغي أو مرفوض',
+        'قيد انتظار تحويل رسوم الشحن',
+        'تم تأكيد تحويل الشحن',
+        'خرجت للتوصيل',
+        'ملغي'
+      ];
+    }
+
+    // Entity Blueprint Validators
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+        'id',
+        'name',
+        'description',
+        'images',
+        'categoryId',
+        'price',
+        'originalPrice',
+        'discountPercent',
+        'couponCode',
+        'couponPrice',
+        'rating',
+        'reviewsCount',
+        'featured',
+        'visible',
+        'stock',
+        'options',
+        'authorId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'name',
+        'description',
+        'images',
+        'categoryId',
+        'price',
+        'originalPrice',
+        'discountPercent',
+        'couponCode',
+        'couponPrice',
+        'rating',
+        'reviewsCount',
+        'featured',
+        'visible',
+        'stock',
+        'options',
+        'authorId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
+      data.description is string && data.description.size() <= 4000 &&
+      data.images is list &&
+      data.images.size() <= 30 &&
+      (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 450000)) &&
+      data.categoryId is string && data.categoryId.size() <= 128 &&
+      data.price is number && data.price >= 0 && data.price <= 10000000 &&
+      data.originalPrice is number && data.originalPrice >= 0 && data.originalPrice <= 10000000 &&
+      data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 95 &&
+      data.couponCode is string && data.couponCode.size() <= 64 &&
+      data.couponPrice is number && data.couponPrice >= 0 && data.couponPrice <= 10000000 &&
+      data.rating is number && data.rating >= 0 && data.rating <= 5 &&
+      data.reviewsCount is number && data.reviewsCount >= 0 && data.reviewsCount <= 1000000 &&
+      data.featured is bool &&
+      data.visible is bool &&
+      data.stock is number && data.stock >= 0 && data.stock <= 1000000 &&
+      data.options is list &&
+      data.options.size() <= 20 &&
+      (data.options.size() == 0 || data.options[0] is map) &&
+      isValidId(data.authorId) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidStoreCmsConfig(data) {
+      return data.keys().hasAll([
+        'general',
+        'cardVisibility',
+        'homeSections',
+        'bottomNav',
+        'headerIcons',
+        'banners',
+        'categories',
+        'homeBlocks',
+        'staticPages',
+        'giftModal',
+        'accountGroups',
+        'texts',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'general',
+        'cardVisibility',
+        'homeSections',
+        'bottomNav',
+        'headerIcons',
+        'banners',
+        'categories',
+        'homeBlocks',
+        'staticPages',
+        'giftModal',
+        'accountGroups',
+        'texts',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.general is map &&
+      data.cardVisibility is map &&
+      data.homeSections is list && data.homeSections.size() <= 10 &&
+      data.bottomNav is list && data.bottomNav.size() <= 12 &&
+      data.headerIcons is list && data.headerIcons.size() <= 12 &&
+      data.banners is list && data.banners.size() <= 25 &&
+      data.categories is list && data.categories.size() <= 40 &&
+      data.homeBlocks is list && data.homeBlocks.size() <= 40 &&
+      data.staticPages is list && data.staticPages.size() <= 30 &&
+      data.giftModal is map &&
+      data.accountGroups is list && data.accountGroups.size() <= 20 &&
+      data.texts is map &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+        'userId',
+        'customerName',
+        'customerPhone',
+        'shippingAddress',
+        'itemsSummary',
+        'itemCount',
+        'subtotal',
+        'shippingFee',
+        'totalAmount',
+        'ageConfirmed',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId',
+        'customerName',
+        'customerPhone',
+        'governorate',
+        'cityArea',
+        'shippingAddress',
+        'items',
+        'itemsSummary',
+        'itemCount',
+        'subtotal',
+        'shippingFee',
+        'totalAmount',
+        'ageConfirmed',
+        'transferSenderName',
+        'transferReference',
+        'transferReceiptUrl',
+        'transferReviewStatus',
+        'rejectionReason',
+        'status',
+        'createdAtText',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.userId) &&
+      data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100 &&
+      data.customerPhone is string && data.customerPhone.size() >= 8 && data.customerPhone.size() <= 24 &&
+      (!('governorate' in data) || (data.governorate is string && data.governorate.size() >= 2 && data.governorate.size() <= 80)) &&
+      (!('cityArea' in data) || (data.cityArea is string && data.cityArea.size() >= 2 && data.cityArea.size() <= 100)) &&
+      data.shippingAddress is string && data.shippingAddress.size() >= 5 && data.shippingAddress.size() <= 300 &&
+      (!('items' in data) || (data.items is list && data.items.size() <= 50)) &&
+      data.itemsSummary is string && data.itemsSummary.size() >= 3 && data.itemsSummary.size() <= 1000 &&
+      data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 100 &&
+      data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 100000000 &&
+      data.shippingFee is number && data.shippingFee == 50 &&
+      data.totalAmount is number && data.totalAmount == data.subtotal + 50 &&
+      data.ageConfirmed is bool && data.ageConfirmed == true &&
+      (!('transferSenderName' in data) || (data.transferSenderName is string && data.transferSenderName.size() <= 120)) &&
+      (!('transferReference' in data) || (data.transferReference is string && data.transferReference.size() <= 100)) &&
+      (!('transferReceiptUrl' in data) || (data.transferReceiptUrl is string && data.transferReceiptUrl.size() <= 2000)) &&
+      (!('transferReviewStatus' in data) || (data.transferReviewStatus is string && data.transferReviewStatus in ['pending_payment', 'pending_review', 'approved', 'rejected'])) &&
+      (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300)) &&
+      (!('createdAtText' in data) || (data.createdAtText is string && data.createdAtText.size() <= 60)) &&
+      isAllowedOrderStatus(data.status) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidStoreSettings(data) {
+      return data.keys().hasAll([
+        'vodafoneCashNumber',
+        'walletHolderName',
+        'instaPayAddress',
+        'shippingFee',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'vodafoneCashNumber',
+        'walletHolderName',
+        'instaPayAddress',
+        'shippingFee',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.vodafoneCashNumber is string && data.vodafoneCashNumber.matches('^01[0125][0-9]{8}$') &&
+      data.walletHolderName is string && data.walletHolderName.size() >= 2 && data.walletHolderName.size() <= 100 &&
+      data.instaPayAddress is string && data.instaPayAddress.size() <= 120 &&
+      data.shippingFee is number && data.shippingFee == 50 &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+      data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+      isValidId(data.uid) &&
+      data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidAttendanceLog(data) {
+      return data.keys().hasAll([
+        'staffName',
+        'roleTitle',
+        'date',
+        'checkInTime',
+        'checkOutTime',
+        'status',
+        'notes',
+        'authorId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'staffName',
+        'roleTitle',
+        'date',
+        'checkInTime',
+        'checkOutTime',
+        'status',
+        'notes',
+        'authorId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.staffName is string && data.staffName.size() >= 2 && data.staffName.size() <= 100 &&
+      data.roleTitle is string && data.roleTitle.size() >= 2 && data.roleTitle.size() <= 80 &&
+      data.date is string && data.date.size() >= 8 && data.date.size() <= 20 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+      data.checkInTime is string && data.checkInTime.size() >= 1 && data.checkInTime.size() <= 16 &&
+      data.checkOutTime is string && data.checkOutTime.size() <= 16 &&
+      data.status is string && data.status in ['حاضر', 'انصراف', 'متأخر', 'مأمورية', 'إجازة'] &&
+      data.notes is string && data.notes.size() <= 400 &&
+      isValidId(data.authorId) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidFileLog(data) {
+      return data.keys().hasAll([
+        'fileName',
+        'category',
+        'fileType',
+        'fileSize',
+        'storagePath',
+        'downloadUrl',
+        'uploadedBy',
+        'relatedNote',
+        'authorId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'fileName',
+        'category',
+        'fileType',
+        'fileSize',
+        'storagePath',
+        'downloadUrl',
+        'uploadedBy',
+        'relatedNote',
+        'authorId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+      data.category is string && data.category in ['مستند شحن', 'فاتورة طلب', 'صورة منتج', 'عقد وتصريح', 'ملف عام'] &&
+      data.fileType is string && data.fileType.size() >= 2 && data.fileType.size() <= 120 &&
+      data.fileSize is number && data.fileSize >= 0 && data.fileSize <= 15728640 &&
+      data.storagePath is string && data.storagePath.size() >= 3 && data.storagePath.size() <= 300 &&
+      data.downloadUrl is string && data.downloadUrl.size() <= 2000 &&
+      data.uploadedBy is string && data.uploadedBy.size() >= 2 && data.uploadedBy.size() <= 120 &&
+      data.relatedNote is string && data.relatedNote.size() <= 400 &&
+      isValidId(data.authorId) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Store Configuration Collection (Public single-doc get for live store settings/wallet/CMS, Admin-only write)
+    match /settings/{settingId} {
+      allow get: if settingId in ['store', 'store_cms'];
+      allow list: if false;
+
+      allow create, update: if isVerifiedUser() &&
+        isAdmin() &&
+        incoming().updatedAt == request.time && (
+          (settingId == 'store' && isValidStoreSettings(incoming())) ||
+          (settingId == 'store_cms' && isValidStoreCmsConfig(incoming()))
+        );
+
+      allow delete: if false;
+    }
+
+    // Products Collection (Public real-time catalog read for visible items, Admin-only CRUD)
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (existing().visible == true || isAdmin());
+      allow list: if existing().visible == true || isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().id == productId &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'description',
+          'images',
+          'categoryId',
+          'price',
+          'originalPrice',
+          'discountPercent',
+          'couponCode',
+          'couponPrice',
+          'rating',
+          'reviewsCount',
+          'featured',
+          'visible',
+          'stock',
+          'options',
+          'updatedAt'
+        ]) &&
+        isAdmin();
+
+      allow delete: if isVerifiedUser() && isValidId(productId) && isAdmin();
+    }
+
+    // Orders Collection (Contains PII - strictly isolated to owner or admin)
+    match /orders/{orderId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        (existing().userId == request.auth.uid || isAdmin());
+
+      allow list: if isVerifiedUser() &&
+        (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status in [
+          'بانتظار دفع رسوم التوصيل',
+          'بانتظار مراجعة التحويل',
+          'قيد انتظار تحويل رسوم الشحن'
+        ] &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Customer cancels their own pending order before confirmation
+          (
+            existing().userId == request.auth.uid &&
+            existing().status in ['بانتظار دفع رسوم التوصيل', 'بانتظار مراجعة التحويل', 'قيد انتظار تحويل رسوم الشحن'] &&
+            incoming().status in ['ملغي أو مرفوض', 'ملغي'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          // Action 2: Customer submits/resubmits Vodafone Cash transfer proof for their own order
+          (
+            existing().userId == request.auth.uid &&
+            existing().status in ['بانتظار دفع رسوم التوصيل', 'بانتظار مراجعة التحويل', 'قيد انتظار تحويل رسوم الشحن', 'ملغي أو مرفوض'] &&
+            incoming().status == 'بانتظار مراجعة التحويل' &&
+            incoming().transferReviewStatus == 'pending_review' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'transferSenderName',
+              'transferReference',
+              'transferReceiptUrl',
+              'transferReviewStatus',
+              'rejectionReason',
+              'status',
+              'updatedAt'
+            ])
+          ) ||
+          // Action 3: Admin reviews transfer (accept/reject with reason) & updates order status
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'transferReviewStatus',
+              'rejectionReason',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(orderId) && isAdmin();
+    }
+
+    // Admins Collection
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin() && existing().uid is string;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(adminId) &&
+        isValidAdminRecord(incoming()) &&
+        incoming().uid == adminId &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(adminId) && isAdmin();
+    }
+
+    // Attendance Logs Collection (Admin-only staff check-in/out records)
+    match /attendance_logs/{logId} {
+      allow get: if isVerifiedUser() && isValidId(logId) && isAdmin();
+      allow list: if isAdmin() && existing().authorId is string;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isValidAttendanceLog(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isValidAttendanceLog(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'staffName',
+          'roleTitle',
+          'date',
+          'checkInTime',
+          'checkOutTime',
+          'status',
+          'notes',
+          'updatedAt'
+        ]) &&
+        isAdmin();
+
+      allow delete: if isVerifiedUser() && isValidId(logId) && isAdmin();
+    }
+
+    // File Logs Collection (Admin-only uploaded documents & Firebase Storage metadata)
+    match /file_logs/{fileId} {
+      allow get: if isVerifiedUser() && isValidId(fileId) && isAdmin();
+      allow list: if isAdmin() && existing().authorId is string;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(fileId) &&
+        isValidFileLog(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(fileId) &&
+        isValidFileLog(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fileName',
+          'category',
+          'relatedNote',
+          'updatedAt'
+        ]) &&
+        isAdmin();
+
+      allow delete: if isVerifiedUser() && isValidId(fileId) && isAdmin();
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { CheckCircle2, KeyRound, Loader2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
+import { APP_VERSION } from '../../data/defaultStoreData';
 import { reorderListByIndex } from '../../utils/cmsLogic';
 import {
   AdminField,
@@ -14,8 +15,50 @@ const NAV_ICONS = ['home', 'bag', 'whatsapp', 'user', 'gift', 'grid', 'heart', '
 const HEADER_ICONS = ['heart', 'gift', 'grid', 'bell', 'tag'];
 
 export function AdminGeneralTab() {
-  const { cms, updateCms } = useStore();
+  const { cms, updateCms, changeAdminPassword } = useStore();
   const [dragIdx, setDragIdx] = useState(null);
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwFeedback, setPwFeedback] = useState({ type: '', text: '' });
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    setPwFeedback({ type: '', text: '' });
+    if (!currentPw) {
+      setPwFeedback({ type: 'error', text: 'أدخل كلمة المرور الحالية أولاً.' });
+      return;
+    }
+    if (newPw.trim().length < 6) {
+      setPwFeedback({ type: 'error', text: 'كلمة المرور الجديدة يجب أن لا تقل عن 6 أحرف/أرقام.' });
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setPwFeedback({ type: 'error', text: 'تأكيد كلمة المرور الجديدة غير متطابق.' });
+      return;
+    }
+    setPwBusy(true);
+    try {
+      const res = await changeAdminPassword(currentPw, newPw);
+      if (res?.ok) {
+        setCurrentPw('');
+        setNewPw('');
+        setConfirmPw('');
+        setPwFeedback({
+          type: 'success',
+          text: res.message || 'تم تحديث كلمة مرور لوحة الأدمن بتشفير آمن على الخادم.',
+        });
+      } else {
+        setPwFeedback({
+          type: 'error',
+          text: res?.error || 'تعذر تحديث كلمة المرور.',
+        });
+      }
+    } finally {
+      setPwBusy(false);
+    }
+  };
 
   const setGeneral = (field, val) => {
     updateCms((prev) => ({
@@ -66,12 +109,13 @@ export function AdminGeneralTab() {
             />
           </AdminField>
 
-          <AdminField label="رقم الإصدار">
+          <AdminField label="إصدار المتجر المعتمد">
             <input
               type="text"
-              value={cms.general.version}
-              onChange={(e) => setGeneral('version', e.target.value)}
-              className={inputCls}
+              readOnly
+              dir="ltr"
+              value={`v${cms.general.version || APP_VERSION}`}
+              className={`${inputCls} opacity-80 cursor-default`}
             />
           </AdminField>
 
@@ -135,15 +179,6 @@ export function AdminGeneralTab() {
               className={inputCls}
             />
           </AdminField>
-
-          <AdminField label="كلمة مرور لوحة التحكم">
-            <input
-              type="text"
-              value={cms.general.adminPassword}
-              onChange={(e) => setGeneral('adminPassword', e.target.value)}
-              className={inputCls}
-            />
-          </AdminField>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[#D4A017]/20">
@@ -181,6 +216,75 @@ export function AdminGeneralTab() {
             </AdminField>
           ))}
         </div>
+      </section>
+
+      {/* Hardened Server-Side Admin Passcode Management */}
+      <section className="rounded-3xl card-kings p-4 sm:p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4 text-[#F0C14B]" />
+          <h2 className="text-sm font-extrabold text-gold-metallic">
+            تأمين وتغيير كلمة مرور لوحة الأدمن
+          </h2>
+        </div>
+        <p className="text-[11px] text-[#CDB8A4] leading-relaxed">
+          يتم التحقق من كلمة المرور وتشفيرها على الخادم فقط ولا تُخزّن نهائياً داخل متصفح الزوار أو مستندات المتجر العامة.
+        </p>
+
+        <form onSubmit={handleChangePassword} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <AdminField label="كلمة المرور الحالية">
+            <input
+              type="password"
+              value={currentPw}
+              onChange={(e) => setCurrentPw(e.target.value)}
+              placeholder="••••••"
+              className={inputCls}
+            />
+          </AdminField>
+          <AdminField label="كلمة المرور الجديدة">
+            <input
+              type="password"
+              value={newPw}
+              onChange={(e) => setNewPw(e.target.value)}
+              placeholder="6 أحرف أو أرقام على الأقل"
+              className={inputCls}
+            />
+          </AdminField>
+          <AdminField label="تأكيد كلمة المرور الجديدة">
+            <input
+              type="password"
+              value={confirmPw}
+              onChange={(e) => setConfirmPw(e.target.value)}
+              placeholder="أعد إدخال كلمة المرور"
+              className={inputCls}
+            />
+          </AdminField>
+
+          <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2.5 pt-1">
+            {pwFeedback.text ? (
+              <p
+                className={`inline-flex items-center gap-1.5 text-xs font-bold ${
+                  pwFeedback.type === 'success' ? 'text-[#F0C14B]' : 'text-[#FF1744]'
+                }`}
+              >
+                {pwFeedback.type === 'success' && <CheckCircle2 className="h-3.5 w-3.5" />}
+                <span>{pwFeedback.text}</span>
+              </p>
+            ) : (
+              <span className="text-[11px] text-[#CDB8A4]">
+                تحديث كلمة المرور يبطل أي جلسات أقدم تلقائياً
+              </span>
+            )}
+
+            <button
+              type="submit"
+              disabled={pwBusy}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl btn-gold-metallic px-4 text-xs font-extrabold disabled:opacity-60"
+            >
+              {pwBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+              <span>{pwBusy ? 'جاري التحديث...' : 'تحديث كلمة المرور بأمان'}</span>
+            </button>
+          </div>
+        </form>
       </section>
 
       {/* Core Top Sections Order & Visibility */}

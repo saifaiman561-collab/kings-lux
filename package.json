@@ -1,7 +1,7 @@
 {
   "name": "kings-lux-store",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.1.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -10,8 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "deploy:hosting": "vite build && npx --yes firebase-tools deploy --only hosting --project kenz-lux",
-    "deploy:all": "vite build && npx --yes firebase-tools deploy --project kenz-lux"
+    "deploy:hosting": "vite build && npx --yes firebase-tools deploy --only hosting --project majestic-kit-l01dl",
+    "deploy:all": "vite build && npx --yes firebase-tools deploy --project majestic-kit-l01dl"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -79,6 +79,7 @@ export default function AdminBulkImportTab({ onOpenProductsTab }) {
     cms,
     createFirestoreProduct,
     uploadProductImagesToCloud,
+    getAdminAuthHeaders,
     isFirebaseAdmin,
     authBusy,
     signInAdminWithGoogle,
@@ -191,9 +192,10 @@ export default function AdminBulkImportTab({ onOpenProductsTab }) {
         for (let attempt = 1; attempt <= 2; attempt += 1) {
           const res = await fetch('/api/admin/analyze-product-images', {
             method: 'POST',
+            credentials: 'include',
             headers: {
               'Content-Type': 'application/json',
-              'x-requested-with': 'KingsLux',
+              ...getAdminAuthHeaders(),
             },
             body: JSON.stringify({
               images: encodedImages,
@@ -262,7 +264,7 @@ export default function AdminBulkImportTab({ onOpenProductsTab }) {
         );
       }
     },
-    [categories, defaultCategoryId, waitCooldownSeconds]
+    [categories, defaultCategoryId, getAdminAuthHeaders, waitCooldownSeconds]
   );
 
   const runAiQueueForIds = useCallback(
@@ -354,9 +356,10 @@ export default function AdminBulkImportTab({ onOpenProductsTab }) {
           try {
             const res = await fetch('/api/admin/analyze-product-batch', {
               method: 'POST',
+              credentials: 'include',
               headers: {
                 'Content-Type': 'application/json',
-                'x-requested-with': 'KingsLux',
+                ...getAdminAuthHeaders(),
               },
               body: JSON.stringify({
                 items: encodedItems,

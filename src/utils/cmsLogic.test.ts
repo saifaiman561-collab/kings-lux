@@ -273,20 +273,16 @@ test('promoteImageToPrimary moves selected image to index 0 without dropping oth
   assert.equal(promoteImageToPrimary(imgs, -1), imgs);
 });
 
-test('normalizeAdminPasscode converts Arabic-Indic digits and default admin password is 191991', () => {
-  assert.equal(DEFAULT_STORE_DATA.general.adminPassword, '191991');
+test('normalizeAdminPasscode converts Arabic-Indic digits and client CMS never exposes adminPassword', () => {
+  assert.equal(DEFAULT_STORE_DATA.general.adminPassword, '');
   assert.equal(normalizeAdminPasscode('١٩١٩٩١'), '191991');
   assert.equal(normalizeAdminPasscode(' 191991 '), '191991');
 
   const migrated = normalizeStoreCmsData({
-    general: { adminPassword: '1234' },
+    general: { adminPassword: '1234', version: '2.0.0' },
   });
-  assert.equal(migrated.general.adminPassword, '191991');
-
-  const custom = normalizeStoreCmsData({
-    general: { adminPassword: '778899' },
-  });
-  assert.equal(custom.general.adminPassword, '778899');
+  assert.equal(migrated.general.adminPassword, '');
+  assert.equal(migrated.general.version, '2.1.0');
 });
 
 test('formatWhatsAppWaMeUrl redirects Egyptian and international numbers accurately to 01043974346', () => {

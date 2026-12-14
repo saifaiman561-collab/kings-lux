@@ -1,6 +1,6 @@
 {
   "hosting": {
-    "site": "kenz-lux",
+    "site": "majestic-kit-l01dl",
     "public": "dist",
     "ignore": [
       "firebase.json",

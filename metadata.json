@@ -1,6 +1,6 @@
 {
   "name": "Kings Lux Store",
-  "description": "متجر Kings Lux للمقتنيات الفاخرة من الساعات والعطور والإكسسوارات.",
+  "description": "متجر Kings Lux الإلكتروني الفاخر للبالغين فوق 18 عاماً — خصوصية تامة وتوصيل سريع.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

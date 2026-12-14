@@ -1,12 +1,12 @@
 {
   "projects": {
-    "default": "kenz-lux"
+    "default": "majestic-kit-l01dl"
   },
   "targets": {
-    "kenz-lux": {
+    "majestic-kit-l01dl": {
       "hosting": {
         "production": [
-          "kenz-lux"
+          "majestic-kit-l01dl"
         ]
       }
     }

@@ -27,6 +27,7 @@ export default function AdminPersistentAiAnalyzer({
 }) {
   const {
     cms,
+    adminSessionToken,
     isFirebaseAdmin,
     authBusy,
     signInAdminWithGoogle,
@@ -180,6 +181,7 @@ export default function AdminPersistentAiAnalyzer({
       const suggestion = await requestGeminiProductAnalysis({
         images: validPayloads,
         categories,
+        adminToken: adminSessionToken,
         onCooldownTick: (sec) => setCooldownSec(sec),
         shouldAbort: () => abortRef.current,
       });

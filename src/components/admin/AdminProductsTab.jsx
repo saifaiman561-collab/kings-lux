@@ -49,6 +49,7 @@ export default function AdminProductsTab({
     updateFirestoreProduct,
     deleteFirestoreProduct,
     uploadProductImagesToCloud,
+    adminSessionToken,
     isFirebaseAdmin,
     authBusy,
     signInAdminWithGoogle,
@@ -449,6 +450,7 @@ export default function AdminProductsTab({
       const suggestion = await requestGeminiProductAnalysis({
         images: validPayloads,
         categories,
+        adminToken: adminSessionToken,
         onCooldownTick: (sec) => setAiCooldownSec(sec),
         shouldAbort: () => aiAbortRef.current,
       });

@@ -154,6 +154,7 @@ service cloud.firestore {
         'updatedAt'
       ]) &&
       data.general is map &&
+      (!('adminPassword' in data.general) || (data.general.adminPassword is string && data.general.adminPassword.size() == 0)) &&
       data.cardVisibility is map &&
       data.homeSections is list && data.homeSections.size() <= 10 &&
       data.bottomNav is list && data.bottomNav.size() <= 12 &&
@@ -165,6 +166,65 @@ service cloud.firestore {
       data.giftModal is map &&
       data.accountGroups is list && data.accountGroups.size() <= 20 &&
       data.texts is map &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAppRelease(data) {
+      return data.keys().hasAll([
+        'version',
+        'buildDate',
+        'projectId',
+        'databaseId',
+        'adminSecurityHardened',
+        'pwaEnabled',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'version',
+        'buildDate',
+        'projectId',
+        'databaseId',
+        'adminSecurityHardened',
+        'pwaEnabled',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.version is string && data.version.size() >= 3 && data.version.size() <= 32 &&
+      data.buildDate is string && data.buildDate.size() >= 10 && data.buildDate.size() <= 40 &&
+      data.projectId is string && data.projectId.size() >= 2 && data.projectId.size() <= 128 &&
+      data.databaseId is string && data.databaseId.size() >= 2 && data.databaseId.size() <= 160 &&
+      data.adminSecurityHardened is bool &&
+      data.pwaEnabled is bool &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAdminSecurityConfig(data) {
+      return data.keys().hasAll([
+        'lockOnLeave',
+        'requireGoogleAuth',
+        'requireServerSession',
+        'primaryAdminEmail',
+        'registeredVersion',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'lockOnLeave',
+        'requireGoogleAuth',
+        'requireServerSession',
+        'primaryAdminEmail',
+        'registeredVersion',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.lockOnLeave is bool &&
+      data.requireGoogleAuth is bool &&
+      data.requireServerSession is bool &&
+      data.primaryAdminEmail is string && data.primaryAdminEmail.size() >= 5 && data.primaryAdminEmail.size() <= 160 &&
+      data.registeredVersion is string && data.registeredVersion.size() >= 3 && data.registeredVersion.size() <= 32 &&
       data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
       data.updatedAt is timestamp;
     }
@@ -343,16 +403,20 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
-    // Store Configuration Collection (Public single-doc get for live store settings/wallet/CMS, Admin-only write)
+    // Store Configuration Collection
+    // Public single-doc get for store wallet/CMS/release info; admin_security is strictly admin-only
     match /settings/{settingId} {
-      allow get: if settingId in ['store', 'store_cms'];
+      allow get: if settingId in ['store', 'store_cms', 'app_release'] ||
+        (settingId == 'admin_security' && isAdmin());
       allow list: if false;
 
       allow create, update: if isVerifiedUser() &&
         isAdmin() &&
         incoming().updatedAt == request.time && (
           (settingId == 'store' && isValidStoreSettings(incoming())) ||
-          (settingId == 'store_cms' && isValidStoreCmsConfig(incoming()))
+          (settingId == 'store_cms' && isValidStoreCmsConfig(incoming())) ||
+          (settingId == 'app_release' && isValidAppRelease(incoming())) ||
+          (settingId == 'admin_security' && isValidAdminSecurityConfig(incoming()))
         );
 
       allow delete: if false;

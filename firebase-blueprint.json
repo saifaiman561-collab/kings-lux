@@ -427,6 +427,54 @@
         "updatedBy",
         "updatedAt"
       ]
+    },
+    "AppRelease": {
+      "title": "AppRelease",
+      "description": "Registered production release metadata in /settings/app_release.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "buildDate": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "projectId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "databaseId": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "adminSecurityHardened": { "type": "boolean" },
+        "pwaEnabled": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "version",
+        "buildDate",
+        "projectId",
+        "databaseId",
+        "adminSecurityHardened",
+        "pwaEnabled",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "AdminSecurityConfig": {
+      "title": "AdminSecurityConfig",
+      "description": "Private admin panel protection & access policy stored in /settings/admin_security (admin-only read/write).",
+      "type": "object",
+      "properties": {
+        "lockOnLeave": { "type": "boolean" },
+        "requireGoogleAuth": { "type": "boolean" },
+        "requireServerSession": { "type": "boolean" },
+        "primaryAdminEmail": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "registeredVersion": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "lockOnLeave",
+        "requireGoogleAuth",
+        "requireServerSession",
+        "primaryAdminEmail",
+        "registeredVersion",
+        "updatedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -440,7 +488,7 @@
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/StoreSettings" },
-      "description": "Store configuration documents (store for wallet/fee and store_cms for live storefront CMS layout)"
+      "description": "Store configuration documents (store, store_cms, app_release, and private admin-only admin_security)"
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

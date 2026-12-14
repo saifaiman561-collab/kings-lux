@@ -4,11 +4,14 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Database,
   Download,
+  FolderArchive,
   Loader2,
   Lock,
   LogIn,
   LogOut,
+  RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
@@ -17,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { BRAND_IDENTITY_IMAGE } from '../data/defaultStoreData';
+import { APP_VERSION, BRAND_IDENTITY_IMAGE } from '../data/defaultStoreData';
 import { deleteCmsEntry } from '../utils/cmsLogic';
 import {
   AdminBottomNavTab,
@@ -75,6 +78,9 @@ export default function AdminPanel() {
     adminUnlocked,
     unlockAdmin,
     lockAdmin,
+    getAdminAuthHeaders,
+    dbSyncStatus,
+    syncReleaseAndSecurityToDb,
     firebaseUser,
     isFirebaseAdmin,
     authBusy,
@@ -87,6 +93,8 @@ export default function AdminPanel() {
   } = useStore();
 
   const [passcode, setPasscode] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+  const [downloadingRelease, setDownloadingRelease] = useState(false);
   const [authError, setAuthError] = useState('');
   const [activeTab, setActiveTab] = useState('products');
   const [importFeedback, setImportFeedback] = useState('');
@@ -233,13 +241,63 @@ export default function AdminPanel() {
     }
   };
 
-  const handleUnlock = (e) => {
+  const handleUnlock = async (e) => {
     e.preventDefault();
-    if (unlockAdmin(passcode)) {
-      setAuthError('');
-      setPasscode('');
-    } else {
-      setAuthError('كلمة المرور غير صحيحة');
+    if (unlocking) return;
+    setUnlocking(true);
+    setAuthError('');
+    try {
+      const res = await unlockAdmin(passcode);
+      if (res?.ok) {
+        setAuthError('');
+        setPasscode('');
+      } else {
+        setAuthError(res?.error || 'كلمة المرور غير صحيحة');
+      }
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
+  const handleDownloadFullRelease = async () => {
+    if (downloadingRelease) return;
+    setDownloadingRelease(true);
+    setImportFeedback('');
+    try {
+      const res = await fetch('/api/admin/export-project', {
+        method: 'GET',
+        credentials: 'include',
+        headers: getAdminAuthHeaders(),
+      });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        setImportFeedback(json?.error || 'تعذر تنزيل حزمة النشر. أعد فتح الجلسة ثم حاول مجدداً.');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `kings-lux-store-v${APP_VERSION}-release.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setImportFeedback(`تم تجهيز وتنزيل حزمة التثبيت والنشر الكاملة (الإصدار v${APP_VERSION}).`);
+    } catch {
+      setImportFeedback('تعذر الاتصال بالخادم لتنزيل حزمة النشر.');
+    } finally {
+      setDownloadingRelease(false);
+    }
+  };
+
+  const handleManualDbSync = async () => {
+    setImportFeedback('');
+    const res = await syncReleaseAndSecurityToDb();
+    if (res?.ok) {
+      setImportFeedback(`تم تسجيل آخر إصدار (v${APP_VERSION}) وتوثيق أمان لوحة الأدمن في قاعدة البيانات.`);
+    } else if (res?.error) {
+      setImportFeedback(res.error);
     }
   };
 
@@ -275,30 +333,38 @@ export default function AdminPanel() {
             <h1 className="text-lg font-extrabold text-gold-metallic">
               لوحة تحكم {cms.general.storeName}
             </h1>
-            <p className="text-xs text-[#CDB8A4]">أدخل رمز المرور لإدارة محتوى المتجر بالكامل</p>
+            <p className="text-xs text-[#CDB8A4]">
+              أدخل رمز المرور المحمي لإدارة محتوى المتجر (الإصدار v{APP_VERSION})
+            </p>
           </div>
 
           <input
             type="password"
             inputMode="numeric"
             value={passcode}
+            disabled={unlocking}
             onChange={(e) => {
               setPasscode(e.target.value);
               if (authError) setAuthError('');
             }}
             placeholder="أدخل كلمة المرور"
             autoFocus
-            className="w-full rounded-2xl border border-[#D4A017]/40 bg-[#07060A] px-4 py-3 text-center text-sm font-mono text-[#FFF6E8] focus:border-[#F0C14B] focus:outline-none"
+            className="w-full rounded-2xl border border-[#D4A017]/40 bg-[#07060A] px-4 py-3 text-center text-sm font-mono text-[#FFF6E8] focus:border-[#F0C14B] focus:outline-none disabled:opacity-60"
           />
 
           {authError && <p className="text-xs font-bold text-[#FF1744]">{authError}</p>}
 
           <button
             type="submit"
-            className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-2xl btn-gold-metallic text-sm"
+            disabled={unlocking}
+            className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-2xl btn-gold-metallic text-sm disabled:opacity-65"
           >
-            <ShieldCheck className="h-4 w-4" />
-            <span>دخول لوحة التحكم</span>
+            {unlocking ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <ShieldCheck className="h-4 w-4" />
+            )}
+            <span>{unlocking ? 'جاري التحقق الآمن...' : 'دخول لوحة التحكم'}</span>
           </button>
 
           <Link
@@ -384,9 +450,23 @@ export default function AdminPanel() {
               <span>العودة للمتجر</span>
             </Link>
 
+            <button
+              type="button"
+              disabled={downloadingRelease}
+              onClick={handleDownloadFullRelease}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#F0C14B]/55 bg-[#F0C14B]/15 px-3 text-xs font-bold text-[#FFF1B8] hover:border-[#F0C14B] disabled:opacity-60"
+            >
+              {downloadingRelease ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F0C14B]" />
+              ) : (
+                <FolderArchive className="h-3.5 w-3.5 text-[#F0C14B]" />
+              )}
+              <span>{downloadingRelease ? 'جاري التجهيز...' : `حزمة النشر والتثبيت v${APP_VERSION}`}</span>
+            </button>
+
             <a
               href="/kings-lux-android-app.zip"
-              download="kings-lux-android-app.zip"
+              download={`kings-lux-android-app-v${APP_VERSION}.zip`}
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#FF2D78]/55 bg-[#FF2D78]/15 px-3 text-xs font-bold text-[#FFF1B8] hover:border-[#FF2D78]"
             >
               <Smartphone className="h-3.5 w-3.5 text-[#FF4FA3]" />
@@ -478,15 +558,30 @@ export default function AdminPanel() {
           </div>
 
           {isFirebaseAdmin ? (
-            <button
-              type="button"
-              disabled={authBusy}
-              onClick={signOutAdminGoogle}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#D4A017]/35 bg-[#140C12] px-2.5 py-1 text-[11px] font-bold text-[#CDB8A4] hover:text-[#FF1744]"
-            >
-              <LogOut className="h-3 w-3" />
-              <span>فصل الحساب</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={dbSyncStatus?.syncing}
+                onClick={handleManualDbSync}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#F0C14B]/40 bg-[#140C12] px-2.5 py-1 text-[11px] font-bold text-[#F0C14B] hover:border-[#F0C14B] disabled:opacity-60"
+              >
+                {dbSyncStatus?.syncing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
+                <span>تأكيد تسجيل v{APP_VERSION} والأمان</span>
+              </button>
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={signOutAdminGoogle}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#D4A017]/35 bg-[#140C12] px-2.5 py-1 text-[11px] font-bold text-[#CDB8A4] hover:text-[#FF1744]"
+              >
+                <LogOut className="h-3 w-3" />
+                <span>فصل الحساب</span>
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -498,6 +593,33 @@ export default function AdminPanel() {
               <span>{authBusy ? 'جاري الربط...' : 'ربط حساب الإدارة (Google)'}</span>
             </button>
           )}
+        </div>
+
+        {/* Live Version Registration & Database Security Status */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#D4A017]/25 bg-[#07060A]/75 px-3 py-2 text-[11px] text-[#CDB8A4]">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-[#FFF1B8] font-bold">
+              <Database className="h-3.5 w-3.5 text-[#F0C14B]" />
+              <span>
+                الإصدار المسجل:{' '}
+                <strong dir="ltr" className="text-[#F0C14B]">
+                  v{dbSyncStatus?.remoteVersion || APP_VERSION}
+                </strong>
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1 text-[#FFF6E8]">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#F0C14B]" />
+              <span>
+                حماية لوحة الأدمن:{' '}
+                {dbSyncStatus?.securityDocSynced
+                  ? 'مؤمّنة في القاعدة والخادم'
+                  : 'جلسة الخادم نشطة (اربط Google لتوثيق القاعدة)'}
+              </span>
+            </span>
+          </div>
+          <span className="text-[10px] text-[#CDB8A4]/85" dir="ltr">
+            {dbSyncStatus?.connected ? 'DB CONNECTED' : 'SYNCING DB'}
+          </span>
         </div>
 
         {saveBanner && (

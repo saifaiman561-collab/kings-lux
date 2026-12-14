@@ -34,14 +34,17 @@ import {
   OperationType,
 } from '../firebase/config';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { DEFAULT_STORE_DATA, BRAND_IDENTITY_IMAGE } from '../data/defaultStoreData';
+import {
+  APP_VERSION,
+  BRAND_IDENTITY_IMAGE,
+  DEFAULT_STORE_DATA,
+} from '../data/defaultStoreData';
 import {
   ORDER_STATUS_LABELS,
   applyAdminTransferDecision,
   calculateOrderPaymentBreakdown,
   deleteCmsEntry,
   evaluateCartCoupon,
-  normalizeAdminPasscode,
   normalizeStoreCmsData,
 } from '../utils/cmsLogic';
 import {
@@ -57,7 +60,6 @@ const FAV_STORAGE_KEY = 'kings_lux_favorites_v2';
 const ORDERS_STORAGE_KEY = 'kings_lux_orders_v2';
 const PROFILE_STORAGE_KEY = 'kings_lux_profile_v2';
 const EXTRAS_STORAGE_KEY = 'kings_lux_account_extras_v2';
-const ADMIN_AUTH_KEY = 'kings_lux_admin_unlocked_v2';
 const GIFT_SESSION_KEY = 'kings_lux_gift_dismissed_ver';
 
 const StoreContext = createContext(null);
@@ -167,6 +169,22 @@ export function StoreProvider({ children }) {
   );
 
   const [adminUnlocked, setAdminUnlocked] = useState(false);
+  const [adminSessionToken, setAdminSessionToken] = useState('');
+  const adminSessionTokenRef = useRef('');
+  const adminUnlockedRef = useRef(false);
+  adminUnlockedRef.current = adminUnlocked;
+
+  const [dbSyncStatus, setDbSyncStatus] = useState({
+    connected: false,
+    remoteVersion: '',
+    adminRegistered: false,
+    securityDocSynced: false,
+    lastSyncAt: null,
+    syncing: false,
+    error: '',
+  });
+  const autoSyncedUidRef = useRef('');
+
   const [cmsDirty, setCmsDirty] = useState(false);
   const [cmsSaving, setCmsSaving] = useState(false);
 
@@ -195,9 +213,10 @@ export function StoreProvider({ children }) {
     );
   }, [firebaseUser, isDbAdminDoc]);
 
+  // Clean up any legacy client-side unlock key from previous versions
   useEffect(() => {
     try {
-      sessionStorage.removeItem(ADMIN_AUTH_KEY);
+      sessionStorage.removeItem('kings_lux_admin_unlocked_v2');
     } catch {
       // ignore
     }
@@ -375,6 +394,7 @@ export function StoreProvider({ children }) {
         if (nextHash === lastRemoteCmsHashRef.current) return;
         lastRemoteCmsHashRef.current = nextHash;
         setCmsConfig({ ...normalized, products: [] });
+        setDbSyncStatus((prev) => ({ ...prev, connected: true }));
       },
       (err) => {
         settled = true;
@@ -389,6 +409,30 @@ export function StoreProvider({ children }) {
       controller.abort();
       unsub();
     };
+  }, [onlineReconnectTick]);
+
+  // Real-time listener for /settings/app_release (confirms DB connection & registered release version)
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'app_release'),
+      (snap) => {
+        if (!snap.exists()) {
+          setDbSyncStatus((prev) => ({ ...prev, connected: true }));
+          return;
+        }
+        const data = snap.data() || {};
+        setDbSyncStatus((prev) => ({
+          ...prev,
+          connected: true,
+          remoteVersion: typeof data.version === 'string' ? data.version : '',
+          securityDocSynced: Boolean(data.adminSecurityHardened),
+        }));
+      },
+      (err) => {
+        logFirestoreContext(err, OperationType.GET, 'settings/app_release');
+      }
+    );
+    return () => unsub();
   }, [onlineReconnectTick]);
 
   // Combined live CMS object (config + real-time Firestore products)
@@ -731,9 +775,103 @@ export function StoreProvider({ children }) {
     setOrders((prev) => prev.filter((ord) => ord.id !== orderId));
   }, []);
 
+  const syncReleaseAndSecurityToDb = useCallback(
+    async (explicitUser = null) => {
+      const targetUser = explicitUser || firebaseUser;
+      if (!targetUser || !targetUser.emailVerified) {
+        return { ok: false, error: 'يجب تسجيل الدخول بحساب الإدارة (Google) أولاً.' };
+      }
+      const isPrimaryAdmin = targetUser.email === BOOTSTRAPPED_ADMIN_EMAIL;
+      if (!isPrimaryAdmin && !isDbAdminDoc) {
+        return { ok: false, error: 'هذا الحساب غير مسجل بصلاحيات الإدارة.' };
+      }
+
+      setDbSyncStatus((prev) => ({ ...prev, syncing: true, error: '' }));
+      try {
+        const adminDocRef = doc(db, 'admins', targetUser.uid);
+        let adminDocExists = false;
+        try {
+          const adminSnap = await getDoc(adminDocRef);
+          adminDocExists = adminSnap.exists();
+          if (!adminDocExists && isPrimaryAdmin) {
+            await setDoc(adminDocRef, {
+              uid: targetUser.uid,
+              email: targetUser.email || BOOTSTRAPPED_ADMIN_EMAIL,
+              createdAt: serverTimestamp(),
+            });
+            adminDocExists = true;
+          }
+        } catch (err) {
+          logFirestoreContext(err, OperationType.WRITE, `admins/${targetUser.uid}`);
+        }
+
+        const updatedBy = String(targetUser.email || targetUser.uid).slice(0, 200);
+        const buildDate = new Date().toISOString().slice(0, 10);
+
+        await setDoc(doc(db, 'settings', 'app_release'), {
+          version: APP_VERSION,
+          buildDate,
+          projectId: String(firebaseConfig.projectId || '').slice(0, 128),
+          databaseId: String(firebaseConfig.firestoreDatabaseId || '').slice(0, 160),
+          adminSecurityHardened: true,
+          pwaEnabled: true,
+          updatedBy,
+          updatedAt: serverTimestamp(),
+        });
+
+        await setDoc(doc(db, 'settings', 'admin_security'), {
+          lockOnLeave: true,
+          requireGoogleAuth: true,
+          requireServerSession: true,
+          primaryAdminEmail: BOOTSTRAPPED_ADMIN_EMAIL,
+          registeredVersion: APP_VERSION,
+          updatedBy,
+          updatedAt: serverTimestamp(),
+        });
+
+        setDbSyncStatus({
+          connected: true,
+          remoteVersion: APP_VERSION,
+          adminRegistered: adminDocExists || isPrimaryAdmin,
+          securityDocSynced: true,
+          lastSyncAt: new Date().toISOString(),
+          syncing: false,
+          error: '',
+        });
+        return { ok: true, version: APP_VERSION };
+      } catch (err) {
+        logFirestoreContext(err, OperationType.WRITE, 'settings/app_release');
+        const msg = 'تعذر مزامنة بيانات الإصدار والأمان في قاعدة البيانات.';
+        setDbSyncStatus((prev) => ({ ...prev, syncing: false, error: msg }));
+        return { ok: false, error: msg };
+      }
+    },
+    [firebaseUser, isDbAdminDoc]
+  );
+
+  // Automatically register/sync /admins/{uid}, /settings/app_release, and /settings/admin_security on verified admin sign-in
+  useEffect(() => {
+    if (!isFirebaseAdmin || !firebaseUser?.uid) {
+      autoSyncedUidRef.current = '';
+      return;
+    }
+    if (autoSyncedUidRef.current === firebaseUser.uid) return;
+    autoSyncedUidRef.current = firebaseUser.uid;
+    void syncReleaseAndSecurityToDb(firebaseUser);
+  }, [isFirebaseAdmin, firebaseUser, syncReleaseAndSecurityToDb]);
+
   const persistCmsPayloadToFirestore = useCallback(
     async (configToSave, forceWrite = false) => {
-      const { products: _dropProducts, ...restConfig } = configToSave;
+      const { products: _dropProducts, ...rawRest } = configToSave;
+      const sanitizedGeneral = {
+        ...(rawRest.general || {}),
+        version: APP_VERSION,
+        adminPassword: '',
+      };
+      const restConfig = {
+        ...rawRest,
+        general: sanitizedGeneral,
+      };
       const hash = JSON.stringify(restConfig);
 
       try {
@@ -762,7 +900,7 @@ export function StoreProvider({ children }) {
       }
 
       const payload = {
-        general: restConfig.general,
+        general: sanitizedGeneral,
         cardVisibility: restConfig.cardVisibility,
         homeSections: (restConfig.homeSections || []).slice(0, 10),
         bottomNav: (restConfig.bottomNav || []).slice(0, 12),
@@ -823,11 +961,15 @@ export function StoreProvider({ children }) {
     }
     setCmsSaving(true);
     try {
-      return await persistCmsPayloadToFirestore(cmsConfigRef.current, true);
+      const cmsRes = await persistCmsPayloadToFirestore(cmsConfigRef.current, true);
+      if (cmsRes?.ok && cmsRes.cloudSynced && isFirebaseAdmin && firebaseUser?.uid) {
+        await syncReleaseAndSecurityToDb(firebaseUser);
+      }
+      return cmsRes;
     } finally {
       setCmsSaving(false);
     }
-  }, [persistCmsPayloadToFirestore]);
+  }, [persistCmsPayloadToFirestore, isFirebaseAdmin, firebaseUser, syncReleaseAndSecurityToDb]);
 
   // Admin CMS mutation methods — immediate UI state + debounced cloud sync
   const updateCms = useCallback(
@@ -1039,17 +1181,80 @@ export function StoreProvider({ children }) {
     scheduleCmsCloudSync(clean);
   }, [scheduleCmsCloudSync]);
 
-  const unlockAdmin = useCallback(
-    (passcode) => {
-      const expected = normalizeAdminPasscode(cmsConfig.general.adminPassword || '191991');
-      const provided = normalizeAdminPasscode(passcode);
-      if (provided && provided === expected) {
+  const getAdminAuthHeaders = useCallback(() => {
+    const headers = { 'x-requested-with': 'KingsLux' };
+    if (adminSessionTokenRef.current) {
+      headers.Authorization = `Bearer ${adminSessionTokenRef.current}`;
+    }
+    return headers;
+  }, []);
+
+  const unlockAdmin = useCallback(async (passcode) => {
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-requested-with': 'KingsLux',
+        },
+        body: JSON.stringify({ password: String(passcode || '') }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.ok && json?.authenticated) {
+        const token = typeof json.token === 'string' ? json.token : '';
+        adminSessionTokenRef.current = token;
+        setAdminSessionToken(token);
         setAdminUnlocked(true);
-        return true;
+        return { ok: true };
       }
-      return false;
+      return {
+        ok: false,
+        error: json?.error || 'كلمة المرور غير صحيحة.',
+      };
+    } catch {
+      return {
+        ok: false,
+        error: 'تعذر الاتصال بخادم التحقق. حاول مرة أخرى.',
+      };
+    }
+  }, []);
+
+  const changeAdminPassword = useCallback(
+    async (currentPassword, newPassword) => {
+      try {
+        const res = await fetch('/api/admin/change-password', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAdminAuthHeaders(),
+          },
+          body: JSON.stringify({ currentPassword, newPassword }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (res.ok && json?.ok) {
+          if (typeof json.token === 'string' && json.token) {
+            adminSessionTokenRef.current = json.token;
+            setAdminSessionToken(json.token);
+          }
+          return {
+            ok: true,
+            message: json.message || 'تم تحديث كلمة المرور وحفظها بتشفير آمن بنجاح.',
+          };
+        }
+        return {
+          ok: false,
+          error: json?.error || 'تعذر تحديث كلمة المرور.',
+        };
+      } catch {
+        return {
+          ok: false,
+          error: 'تعذر الاتصال بالخادم لتحديث كلمة المرور.',
+        };
+      }
     },
-    [cmsConfig.general.adminPassword]
+    [getAdminAuthHeaders]
   );
 
   const signInAdminWithGoogle = useCallback(async () => {
@@ -1116,11 +1321,21 @@ export function StoreProvider({ children }) {
   }, []);
 
   const lockAdmin = useCallback(() => {
+    const activeToken = adminSessionTokenRef.current;
+    const wasUnlocked = adminUnlockedRef.current || Boolean(activeToken);
+    adminSessionTokenRef.current = '';
+    setAdminSessionToken('');
     setAdminUnlocked(false);
-    try {
-      sessionStorage.removeItem(ADMIN_AUTH_KEY);
-    } catch {
-      // ignore
+    if (wasUnlocked) {
+      const headers = { 'x-requested-with': 'KingsLux' };
+      if (activeToken) {
+        headers.Authorization = `Bearer ${activeToken}`;
+      }
+      fetch('/api/admin/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+      }).catch(() => {});
     }
   }, []);
 
@@ -1185,8 +1400,13 @@ export function StoreProvider({ children }) {
       openGiftModal,
       dismissGiftModal,
       adminUnlocked,
+      adminSessionToken,
+      getAdminAuthHeaders,
       unlockAdmin,
+      changeAdminPassword,
       lockAdmin,
+      dbSyncStatus,
+      syncReleaseAndSecurityToDb,
       resetCustomerSession,
       storageError,
     }),
@@ -1235,8 +1455,13 @@ export function StoreProvider({ children }) {
       openGiftModal,
       dismissGiftModal,
       adminUnlocked,
+      adminSessionToken,
+      getAdminAuthHeaders,
       unlockAdmin,
+      changeAdminPassword,
       lockAdmin,
+      dbSyncStatus,
+      syncReleaseAndSecurityToDb,
       resetCustomerSession,
       storageError,
     ]

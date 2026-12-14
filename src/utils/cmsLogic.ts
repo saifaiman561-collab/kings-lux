@@ -1,4 +1,5 @@
 import {
+  APP_VERSION,
   DEFAULT_STORE_DATA,
   StoreCmsData,
   StoreProduct,
@@ -181,8 +182,10 @@ export function normalizeStoreCmsData(raw: unknown): StoreCmsData {
   const src = raw as Partial<StoreCmsData>;
 
   const mergedGeneral = { ...DEFAULT_STORE_DATA.general, ...(src.general || {}) };
-  if (!mergedGeneral.adminPassword || mergedGeneral.adminPassword === '1234') {
-    mergedGeneral.adminPassword = '191991';
+  // Never store or expose admin passwords inside client/public CMS payloads
+  mergedGeneral.adminPassword = '';
+  if (!mergedGeneral.version || /^1\.|^2\.0\.0$/.test(String(mergedGeneral.version).trim())) {
+    mergedGeneral.version = APP_VERSION;
   }
   if (
     !mergedGeneral.whatsappNumber ||

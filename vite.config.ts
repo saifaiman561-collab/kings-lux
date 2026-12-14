@@ -24,7 +24,7 @@ export default defineConfig(() => {
           id: '/',
           name: 'Kings Lux Store',
           short_name: 'KINGS LUX',
-          description: 'متجر Kings Lux للمقتنيات الفاخرة من الساعات والعطور والإكسسوارات.',
+          description: 'متجر Kings Lux الإلكتروني الفاخر للبالغين فوق 18 عاماً — خصوصية تامة وتوصيل سريع.',
           start_url: '/',
           scope: '/',
           dir: 'rtl',

@@ -326,11 +326,15 @@ test('Attendance and File Logs rules enforce admin-only access and field boundar
   assert.ok(rulesText.includes('allow list: if isAdmin() && existing().authorId is string;'));
 });
 
-test('Products and store_cms rules allow public read of visible items and restrict writes to admin', () => {
+test('Products, release metadata, and admin_security rules enforce public visibility and admin-only security config', () => {
   const rulesText = fs.readFileSync('firestore.rules', 'utf8');
   assert.ok(rulesText.includes('function isValidProduct(data)'));
   assert.ok(rulesText.includes('function isValidStoreCmsConfig(data)'));
-  assert.ok(rulesText.includes("allow get: if settingId in ['store', 'store_cms'];"));
+  assert.ok(rulesText.includes('function isValidAppRelease(data)'));
+  assert.ok(rulesText.includes('function isValidAdminSecurityConfig(data)'));
+  assert.ok(rulesText.includes("allow get: if settingId in ['store', 'store_cms', 'app_release'] ||"));
+  assert.ok(rulesText.includes("(settingId == 'admin_security' && isAdmin());"));
+  assert.ok(rulesText.includes('data.general.adminPassword.size() == 0'));
   assert.ok(rulesText.includes('allow get: if isValidId(productId) && (existing().visible == true || isAdmin());'));
   assert.ok(rulesText.includes('allow list: if existing().visible == true || isAdmin();'));
   assert.ok(rulesText.includes('allow delete: if isVerifiedUser() && isValidId(productId) && isAdmin();'));

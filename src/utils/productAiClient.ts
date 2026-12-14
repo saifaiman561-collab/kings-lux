@@ -109,13 +109,24 @@ export async function imageSourceToGeminiPayload(
   }
 }
 
+export function buildAdminAuthHeaders(adminToken?: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'x-requested-with': 'KingsLux',
+  };
+  if (typeof adminToken === 'string' && adminToken.trim().length > 0) {
+    headers.Authorization = `Bearer ${adminToken.trim()}`;
+  }
+  return headers;
+}
+
 export async function requestGeminiProductAnalysis(params: {
   images: GeminiImagePayload[];
   categories: GeminiCategoryParam[];
+  adminToken?: string;
   onCooldownTick?: (secondsRemaining: number) => void;
   shouldAbort?: () => boolean;
 }): Promise<GeminiProductSuggestion> {
-  const { images, categories, onCooldownTick, shouldAbort } = params;
+  const { images, categories, adminToken, onCooldownTick, shouldAbort } = params;
   if (!images || images.length === 0) {
     throw new Error('أضف صورة واحدة على الأقل للمنتج ليتم تحليله.');
   }
@@ -128,9 +139,10 @@ export async function requestGeminiProductAnalysis(params: {
 
     const res = await fetch('/api/admin/analyze-product-images', {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        'x-requested-with': 'KingsLux',
+        ...buildAdminAuthHeaders(adminToken),
       },
       body: JSON.stringify({
         images,

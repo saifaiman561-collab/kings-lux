@@ -22,8 +22,8 @@ const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 // Salted scrypt digest of the initial admin passcode (never stores plaintext passcode in code)
 const INITIAL_CREDENTIAL = {
-  salt: '40595ec9ff399ba142d1ee3355541779',
-  hash: 'a3ff126d8bbc502413db01652dbd9dec823df80e597cb2d1f4d576a888ace0ec1af096fccee542447b8e911ae7cc41e7fb0c41c155aae8b64278ee21563a4a10',
+  salt: '7a9d3f21e80b4c65a1129f40d8c73e55',
+  hash: 'fa436fc1c468a04dd415c39b7c624338465bd30bbe9c2c4b08d53594ab723f8e7575ee11149285f52fb1de281b5227596904aa143e6c0630caf214d052d04cfd',
 };
 
 const SERVER_HMAC_SECRET =
@@ -97,20 +97,29 @@ function savePersistedCredential(passcode: string): void {
   fs.writeFileSync(CREDENTIALS_FILE, JSON.stringify(payload, null, 2), { mode: 0o600 });
 }
 
+function normalizePasscodeInput(raw: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0))
+    .trim();
+}
+
 function verifyAdminPasscode(candidate: string): boolean {
-  if (!candidate || typeof candidate !== 'string' || candidate.length > 128) {
+  const normalized = normalizePasscodeInput(candidate);
+  if (!normalized || normalized.length > 128) {
     return false;
   }
   const persisted = loadPersistedCredential();
   if (persisted) {
-    const candidateHash = hashPasscode(candidate, persisted.salt);
+    const candidateHash = hashPasscode(normalized, persisted.salt);
     return timingSafeHexEqual(candidateHash, persisted.hash);
   }
-  const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+  const envPasscode = normalizePasscodeInput(process.env.ADMIN_PASSCODE || '');
   if (envPasscode && envPasscode.length > 0) {
-    return timingSafeStringEqual(candidate, envPasscode);
+    return timingSafeStringEqual(normalized, envPasscode);
   }
-  const initialHash = hashPasscode(candidate, INITIAL_CREDENTIAL.salt);
+  const initialHash = hashPasscode(normalized, INITIAL_CREDENTIAL.salt);
   return timingSafeHexEqual(initialHash, INITIAL_CREDENTIAL.hash);
 }
 
@@ -524,7 +533,7 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'kings-lux-store' });
+    res.json({ ok: true, service: 'kings-lux-store', version: '2.1.0' });
   });
 
   app.post('/api/admin/login', (req, res) => {
@@ -581,8 +590,9 @@ async function startServer() {
   app.post('/api/admin/change-password', requireCsrfHeader, requireAdminSession, (req, res) => {
     const currentPassword =
       typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
-    const newPassword =
-      typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+    const newPassword = normalizePasscodeInput(
+      typeof req.body?.newPassword === 'string' ? req.body.newPassword : ''
+    );
 
     if (!verifyAdminPasscode(currentPassword)) {
       res.status(400).json({
@@ -635,7 +645,7 @@ async function startServer() {
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader(
         'Content-Disposition',
-        'attachment; filename="kings-lux-store-project.zip"'
+        'attachment; filename="kings-lux-store-v2.1.0-release.zip"'
       );
       res.setHeader('Cache-Control', 'no-store');
       res.send(zipBuffer);
@@ -719,6 +729,7 @@ async function startServer() {
     '/api/admin/analyze-product-images',
     express.json({ limit: '6mb' }),
     requireCsrfHeader,
+    requireAdminSession,
     async (req, res) => {
       const apiKey = process.env.GEMINI_API_KEY?.trim();
       if (!apiKey) {
@@ -764,6 +775,7 @@ async function startServer() {
     '/api/admin/analyze-product-batch',
     express.json({ limit: '14mb' }),
     requireCsrfHeader,
+    requireAdminSession,
     async (req, res) => {
       const apiKey = process.env.GEMINI_API_KEY?.trim();
       if (!apiKey) {

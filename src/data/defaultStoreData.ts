@@ -1,3 +1,5 @@
+export const APP_VERSION = '2.1.0';
+
 export const BRAND_IDENTITY_IMAGE =
   '/assets/aistudio/file_00000000b0fc81f48afd5dd0de5077ed_5682389a.png';
 
@@ -337,8 +339,8 @@ export const DEFAULT_STORE_DATA: StoreCmsData = {
     shippingFee: 75,
     shippingText: 'توصيل سريع مؤمّن لباب المنزل',
     currency: 'ج.م',
-    version: '2.0.0',
-    adminPassword: '191991',
+    version: APP_VERSION,
+    adminPassword: '',
   },
   cardVisibility: {
     showImage: true,

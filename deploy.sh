@@ -2,7 +2,7 @@
 set -euo pipefail
 
 echo "=================================================="
-echo "  Kings Lux Store v2.1.0 — Production Deploy"
+echo "  Kings Lux Store v2.1.1 — Production Deploy"
 echo "=================================================="
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

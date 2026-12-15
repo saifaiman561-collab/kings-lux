@@ -1,9 +1,50 @@
 import {
   APP_VERSION,
+  BRAND_IDENTITY_IMAGE,
   DEFAULT_STORE_DATA,
   StoreCmsData,
+  StoreGeneralSettings,
   StoreProduct,
 } from '../data/defaultStoreData';
+
+export function parseSemverParts(version: unknown): [number, number, number] | null {
+  const m = String(version ?? '').trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+export function compareSemver(a: unknown, b: unknown): number {
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
+  if (!pa && !pb) return 0;
+  if (!pa) return -1;
+  if (!pb) return 1;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] > pb[i]) return 1;
+    if (pa[i] < pb[i]) return -1;
+  }
+  return 0;
+}
+
+export function pickHighestVersion(...versions: unknown[]): string {
+  let best = parseSemverParts(APP_VERSION) ? APP_VERSION : '2.1.1';
+  for (const candidate of versions) {
+    const clean = String(candidate ?? '').trim().replace(/^v/i, '');
+    if (parseSemverParts(clean) && compareSemver(clean, best) > 0) {
+      best = clean;
+    }
+  }
+  return best;
+}
+
+export function incrementSemanticVersion(
+  currentVersion: unknown,
+  floorVersion: string = APP_VERSION
+): string {
+  const highest = pickHighestVersion(currentVersion, floorVersion);
+  const parts = parseSemverParts(highest) || [2, 1, 1];
+  return `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
+}
 
 export function formatPrice(amount: number, currency: string = 'ج.م'): string {
   const num = Math.max(0, Math.round(Number(amount) || 0));
@@ -207,8 +248,69 @@ const LEGACY_CATEGORY_MAP: Record<string, string> = {
   'cat-limited': 'cat-enhancers',
 };
 
+const LEGACY_IDENTITY_RE =
+  /ساعات|الساعات|عطور|العطور|العود|العنبر|تركيزات عطرية|مجوهرات|باقات الهدايا الملكية|كرت إهداء|cat-parfums|cat-watches|cat-gifts|cat-jewelry|cat-accessories|cat-limited/i;
+
 function containsLegacyOffersTerm(text: unknown): boolean {
   return String(text || '').includes('العروض');
+}
+
+function containsLegacyIdentityTerm(text: unknown): boolean {
+  return LEGACY_IDENTITY_RE.test(String(text || ''));
+}
+
+export function isValidImageUrl(url: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('data:image/')
+  ) {
+    return true;
+  }
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return !/\s/.test(trimmed);
+  }
+  return false;
+}
+
+function sanitizeImageOrFallback(url: unknown, fallback: string): string {
+  return isValidImageUrl(url) ? String(url).trim() : fallback;
+}
+
+function dedupeByKey<T>(items: T[], getKey: (item: T) => string): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of items) {
+    const key = getKey(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+function isUnfinishedPlaceholderBanner(bnr: {
+  title?: unknown;
+  subtitle?: unknown;
+  linkType?: unknown;
+  linkValue?: unknown;
+}): boolean {
+  const title = String(bnr.title || '').trim();
+  const subtitle = String(bnr.subtitle || '').trim();
+  const linkType = String(bnr.linkType || 'none');
+  const linkValue = String(bnr.linkValue || '').trim();
+  if (!title && !subtitle) return true;
+  if (
+    title === 'بانر جديد' &&
+    (!subtitle || subtitle === 'وصف مختصر للبانر') &&
+    (linkType === 'none' || !linkValue)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function normalizeStoreCmsData(raw: unknown): StoreCmsData {
@@ -216,44 +318,88 @@ export function normalizeStoreCmsData(raw: unknown): StoreCmsData {
     return DEFAULT_STORE_DATA;
   }
   const src = raw as Partial<StoreCmsData>;
+  const rawGen = (src.general || {}) as Partial<StoreGeneralSettings>;
 
-  const mergedGeneral = { ...DEFAULT_STORE_DATA.general, ...(src.general || {}) };
-  // Never store or expose admin passwords inside client/public CMS payloads
-  mergedGeneral.adminPassword = '';
-  if (!mergedGeneral.version || /^1\.|^2\.0\.0$/.test(String(mergedGeneral.version).trim())) {
-    mergedGeneral.version = APP_VERSION;
-  }
-  if (
-    !mergedGeneral.whatsappNumber ||
-    mergedGeneral.whatsappNumber === '201099887766' ||
-    mergedGeneral.whatsappNumber === '01099887766'
-  ) {
-    mergedGeneral.whatsappNumber = '201043974346';
-  }
-  if (!mergedGeneral.supportPhone || mergedGeneral.supportPhone === '01099887766') {
-    mergedGeneral.supportPhone = '01043974346';
-  }
-  if (!mergedGeneral.vodafoneCashNumber || mergedGeneral.vodafoneCashNumber === '01099887766') {
-    mergedGeneral.vodafoneCashNumber = '01043974346';
-  }
-  if (
-    !mergedGeneral.searchPlaceholder ||
-    mergedGeneral.searchPlaceholder.includes('ساعات') ||
-    containsLegacyOffersTerm(mergedGeneral.searchPlaceholder)
-  ) {
-    mergedGeneral.searchPlaceholder = DEFAULT_STORE_DATA.general.searchPlaceholder;
-  }
+  const mergedGeneral: StoreGeneralSettings = {
+    storeName:
+      typeof rawGen.storeName === 'string' && rawGen.storeName.trim()
+        ? rawGen.storeName
+        : DEFAULT_STORE_DATA.general.storeName,
+    logoUrl: sanitizeImageOrFallback(rawGen.logoUrl, BRAND_IDENTITY_IMAGE),
+    backgroundImageUrl: sanitizeImageOrFallback(rawGen.backgroundImageUrl, BRAND_IDENTITY_IMAGE),
+    primaryGold:
+      typeof rawGen.primaryGold === 'string' && rawGen.primaryGold.trim()
+        ? rawGen.primaryGold
+        : DEFAULT_STORE_DATA.general.primaryGold,
+    accentMagenta:
+      typeof rawGen.accentMagenta === 'string' && rawGen.accentMagenta.trim()
+        ? rawGen.accentMagenta
+        : DEFAULT_STORE_DATA.general.accentMagenta,
+    surfaceColor:
+      typeof rawGen.surfaceColor === 'string' && rawGen.surfaceColor.trim()
+        ? rawGen.surfaceColor
+        : DEFAULT_STORE_DATA.general.surfaceColor,
+    bgColor:
+      typeof rawGen.bgColor === 'string' && rawGen.bgColor.trim()
+        ? rawGen.bgColor
+        : DEFAULT_STORE_DATA.general.bgColor,
+    searchPlaceholder:
+      !rawGen.searchPlaceholder ||
+      containsLegacyIdentityTerm(rawGen.searchPlaceholder) ||
+      containsLegacyOffersTerm(rawGen.searchPlaceholder)
+        ? DEFAULT_STORE_DATA.general.searchPlaceholder
+        : rawGen.searchPlaceholder,
+    whatsappNumber:
+      !rawGen.whatsappNumber ||
+      rawGen.whatsappNumber === '201099887766' ||
+      rawGen.whatsappNumber === '01099887766'
+        ? '201043974346'
+        : rawGen.whatsappNumber,
+    supportPhone:
+      !rawGen.supportPhone || rawGen.supportPhone === '01099887766'
+        ? '01043974346'
+        : rawGen.supportPhone,
+    vodafoneCashNumber:
+      !rawGen.vodafoneCashNumber || rawGen.vodafoneCashNumber === '01099887766'
+        ? '01043974346'
+        : rawGen.vodafoneCashNumber,
+    walletHolderName:
+      typeof rawGen.walletHolderName === 'string' && rawGen.walletHolderName.trim()
+        ? rawGen.walletHolderName
+        : DEFAULT_STORE_DATA.general.walletHolderName,
+    shippingFee:
+      typeof rawGen.shippingFee === 'number' && Number.isFinite(rawGen.shippingFee)
+        ? Math.max(0, rawGen.shippingFee)
+        : DEFAULT_STORE_DATA.general.shippingFee,
+    shippingText:
+      typeof rawGen.shippingText === 'string' && rawGen.shippingText.trim()
+        ? rawGen.shippingText
+        : DEFAULT_STORE_DATA.general.shippingText,
+    currency:
+      typeof rawGen.currency === 'string' && rawGen.currency.trim()
+        ? rawGen.currency
+        : DEFAULT_STORE_DATA.general.currency,
+    version: pickHighestVersion(rawGen.version, APP_VERSION),
+    // Never store or expose admin passwords inside client/public CMS payloads
+    adminPassword: '',
+  };
 
   const rawBottomNav =
     Array.isArray(src.bottomNav) && src.bottomNav.length > 0
       ? src.bottomNav
       : DEFAULT_STORE_DATA.bottomNav;
-  const cleanedBottomNav = rawBottomNav.filter(
-    (item) =>
-      item &&
-      item.id !== 'nav-offers' &&
-      item.path !== '/offers' &&
-      !containsLegacyOffersTerm(item.title)
+  const cleanedBottomNav = dedupeByKey(
+    rawBottomNav.filter(
+      (item) =>
+        item &&
+        item.id &&
+        item.title?.trim() &&
+        item.id !== 'nav-offers' &&
+        item.path !== '/offers' &&
+        !containsLegacyOffersTerm(item.title) &&
+        !containsLegacyIdentityTerm(item.title)
+    ),
+    (item) => item.id
   );
   const hasWhatsAppNav = cleanedBottomNav.some(
     (item) => item.id === 'nav-whatsapp' || item.icon === 'whatsapp' || item.path === '#whatsapp'
@@ -280,94 +426,172 @@ export function normalizeStoreCmsData(raw: unknown): StoreCmsData {
   const rawHeaderIcons = Array.isArray(src.headerIcons)
     ? src.headerIcons
     : DEFAULT_STORE_DATA.headerIcons;
-  const cleanedHeaderIcons = rawHeaderIcons
-    .filter(
+  const cleanedHeaderIcons = dedupeByKey(
+    rawHeaderIcons.filter(
       (item) =>
         item &&
+        item.id &&
+        item.title?.trim() &&
         item.path !== '/offers' &&
-        !containsLegacyOffersTerm(item.title)
-    )
-    .map((item, idx) => ({ ...item, order: idx + 1 }));
+        !containsLegacyOffersTerm(item.title) &&
+        !containsLegacyIdentityTerm(item.title)
+    ),
+    (item) => item.id
+  ).map((item, idx) => ({ ...item, order: idx + 1 }));
 
   const hasLegacyCategories =
     !Array.isArray(src.categories) ||
     src.categories.length === 0 ||
     src.categories.some((c) => Boolean(c && c.id && LEGACY_CATEGORY_MAP[c.id]));
-  const normalizedCategories = hasLegacyCategories
-    ? DEFAULT_STORE_DATA.categories
-    : src.categories!;
+  const rawCategories = hasLegacyCategories ? DEFAULT_STORE_DATA.categories : src.categories!;
+  const normalizedCategories = dedupeByKey(
+    rawCategories.filter(
+      (c) =>
+        c &&
+        c.id &&
+        c.name?.trim() &&
+        !LEGACY_CATEGORY_MAP[c.id] &&
+        !containsLegacyIdentityTerm(c.name)
+    ),
+    (c) => c.id
+  ).map((c, idx) => {
+    const fallbackCatImg =
+      DEFAULT_STORE_DATA.categories.find((d) => d.id === c.id)?.imageUrl ||
+      DEFAULT_STORE_DATA.categories[0].imageUrl;
+    return {
+      ...c,
+      imageUrl: sanitizeImageOrFallback(c.imageUrl, fallbackCatImg),
+      order: idx + 1,
+    };
+  });
+  const finalCategories =
+    normalizedCategories.length > 0 ? normalizedCategories : DEFAULT_STORE_DATA.categories;
+  const validCategoryIds = new Set(finalCategories.map((c) => c.id));
 
   const rawBanners = Array.isArray(src.banners) ? src.banners : DEFAULT_STORE_DATA.banners;
-  const cleanedBanners = rawBanners
-    .filter(
-      (bnr) =>
-        bnr &&
-        bnr.id !== 'bnr-3' &&
-        bnr.linkValue !== '/offers' &&
-        !containsLegacyOffersTerm(bnr.title) &&
-        !containsLegacyOffersTerm(bnr.subtitle)
-    )
-    .map((bnr, idx) => {
-      if (bnr.id === 'bnr-1' && (bnr.title === 'فخامة تليق بالملوك' || bnr.subtitle?.includes('ساعات'))) {
-        return { ...DEFAULT_STORE_DATA.banners[0], order: idx + 1 };
-      }
-      if (bnr.id === 'bnr-2' && bnr.title?.includes('عطور')) {
-        return { ...DEFAULT_STORE_DATA.banners[1], order: idx + 1 };
-      }
-      const mappedLinkValue =
-        bnr.linkType === 'category' && bnr.linkValue && LEGACY_CATEGORY_MAP[bnr.linkValue]
-          ? LEGACY_CATEGORY_MAP[bnr.linkValue]
-          : bnr.linkValue;
-      return {
-        ...bnr,
-        linkValue: mappedLinkValue,
-        order: idx + 1,
-      };
-    });
+  const cleanedBanners = dedupeByKey(
+    rawBanners
+      .filter((bnr) => {
+        if (!bnr || !bnr.id) return false;
+        if (bnr.id === 'bnr-3' || bnr.linkValue === '/offers') return false;
+        if (containsLegacyOffersTerm(bnr.title) || containsLegacyOffersTerm(bnr.subtitle)) {
+          return false;
+        }
+        if (isUnfinishedPlaceholderBanner(bnr)) return false;
+        // Drop custom legacy watch/perfume/gift banners while allowing bnr-1 / bnr-2 upgrade below
+        if (
+          bnr.id !== 'bnr-1' &&
+          bnr.id !== 'bnr-2' &&
+          (containsLegacyIdentityTerm(bnr.title) ||
+            containsLegacyIdentityTerm(bnr.subtitle) ||
+            containsLegacyIdentityTerm(bnr.linkValue))
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((bnr) => {
+        if (bnr.id === 'bnr-1' && containsLegacyIdentityTerm(`${bnr.title} ${bnr.subtitle}`)) {
+          return { ...DEFAULT_STORE_DATA.banners[0] };
+        }
+        if (bnr.id === 'bnr-2' && containsLegacyIdentityTerm(`${bnr.title} ${bnr.subtitle}`)) {
+          return { ...DEFAULT_STORE_DATA.banners[1] };
+        }
+        let nextLinkType = bnr.linkType;
+        let nextLinkValue =
+          bnr.linkType === 'category' && bnr.linkValue && LEGACY_CATEGORY_MAP[bnr.linkValue]
+            ? LEGACY_CATEGORY_MAP[bnr.linkValue]
+            : bnr.linkValue;
+        if (nextLinkType === 'category' && (!nextLinkValue || !validCategoryIds.has(nextLinkValue))) {
+          nextLinkType = 'route';
+          nextLinkValue = '/categories';
+        }
+        return {
+          ...bnr,
+          imageUrl: sanitizeImageOrFallback(bnr.imageUrl, BRAND_IDENTITY_IMAGE),
+          linkType: nextLinkType,
+          linkValue: nextLinkValue,
+        };
+      }),
+    (bnr) => bnr.id
+  ).map((bnr, idx) => ({ ...bnr, order: idx + 1 }));
 
   const rawBlocks = Array.isArray(src.homeBlocks) ? src.homeBlocks : DEFAULT_STORE_DATA.homeBlocks;
-  const cleanedBlocks = rawBlocks
-    .filter(
-      (blk) =>
-        blk &&
-        blk.id !== 'blk-sticky-essentials' &&
-        blk.linkValue !== '/offers' &&
-        !containsLegacyOffersTerm(blk.buttonText) &&
-        !containsLegacyOffersTerm(blk.title)
-    )
-    .map((blk, idx) => {
-      const nextProductIds = Array.isArray(blk.productIds)
-        ? blk.productIds.filter((pid) => !LEGACY_DEMO_PRODUCT_IDS.has(pid))
-        : [];
-      const defaultCounterpart = DEFAULT_STORE_DATA.homeBlocks.find((d) => d.id === blk.id);
-      if (
-        defaultCounterpart &&
-        (blk.title?.includes('الساعات') ||
-          blk.title?.includes('العود') ||
-          blk.subtitle?.includes('عطور'))
-      ) {
+  const cleanedBlocks = dedupeByKey(
+    rawBlocks
+      .filter(
+        (blk) =>
+          blk &&
+          blk.id &&
+          blk.id !== 'blk-sticky-essentials' &&
+          blk.linkValue !== '/offers' &&
+          !containsLegacyOffersTerm(blk.buttonText) &&
+          !containsLegacyOffersTerm(blk.title)
+      )
+      .map((blk) => {
+        const nextProductIds = Array.from(
+          new Set(
+            Array.isArray(blk.productIds)
+              ? blk.productIds.filter((pid) => typeof pid === 'string' && pid && !LEGACY_DEMO_PRODUCT_IDS.has(pid))
+              : []
+          )
+        );
+        const normalizedBlockId =
+          blk.id === 'blk-parfums-grid' ? 'blk-selected-grid' : blk.id;
+        const defaultCounterpart = DEFAULT_STORE_DATA.homeBlocks.find(
+          (d) => d.id === normalizedBlockId
+        );
+        if (
+          defaultCounterpart &&
+          (blk.id === 'blk-parfums-grid' ||
+            containsLegacyIdentityTerm(blk.title) ||
+            containsLegacyIdentityTerm(blk.subtitle) ||
+            containsLegacyIdentityTerm(blk.linkValue))
+        ) {
+          return {
+            ...defaultCounterpart,
+            productIds: nextProductIds,
+          };
+        }
+        const rawCatId =
+          blk.categoryId && LEGACY_CATEGORY_MAP[blk.categoryId]
+            ? LEGACY_CATEGORY_MAP[blk.categoryId]
+            : blk.categoryId;
+        const safeCatId = rawCatId && validCategoryIds.has(rawCatId)
+          ? rawCatId
+          : DEFAULT_STORE_DATA.categories[0].id;
+        let nextLinkType = blk.linkType;
+        let nextLinkValue =
+          blk.linkValue === '/offers'
+            ? '/categories'
+            : blk.linkType === 'category' && blk.linkValue && LEGACY_CATEGORY_MAP[blk.linkValue]
+              ? LEGACY_CATEGORY_MAP[blk.linkValue]
+              : blk.linkValue;
+        if (nextLinkType === 'category' && (!nextLinkValue || !validCategoryIds.has(nextLinkValue))) {
+          nextLinkType = 'route';
+          nextLinkValue = '/categories';
+        }
         return {
-          ...defaultCounterpart,
+          ...blk,
+          id: normalizedBlockId,
+          imageUrl: blk.imageUrl ? sanitizeImageOrFallback(blk.imageUrl, '') : '',
+          productSource:
+            (blk.productSource as string) === 'offers' ? 'selected' : blk.productSource,
+          linkType: nextLinkType,
+          linkValue: nextLinkValue,
+          categoryId: safeCatId,
           productIds: nextProductIds,
-          order: idx + 1,
         };
-      }
-      const mappedCatId =
-        blk.categoryId && LEGACY_CATEGORY_MAP[blk.categoryId]
-          ? LEGACY_CATEGORY_MAP[blk.categoryId]
-          : blk.categoryId;
-      return {
-        ...blk,
-        productSource:
-          (blk.productSource as string) === 'offers' ? 'selected' : blk.productSource,
-        linkValue: blk.linkValue === '/offers' ? '/categories' : blk.linkValue,
-        categoryId: mappedCatId,
-        productIds: nextProductIds,
-        order: idx + 1,
-      };
-    });
+      }),
+    (blk) => blk.id
+  ).map((blk, idx) => ({ ...blk, order: idx + 1 }));
 
   const mergedGift = { ...DEFAULT_STORE_DATA.giftModal, ...(src.giftModal || {}) };
+  mergedGift.topImageUrl = sanitizeImageOrFallback(mergedGift.topImageUrl, BRAND_IDENTITY_IMAGE);
+  mergedGift.giftImageUrl = sanitizeImageOrFallback(
+    mergedGift.giftImageUrl,
+    DEFAULT_STORE_DATA.giftModal.giftImageUrl
+  );
   if (containsLegacyOffersTerm(mergedGift.continueText)) {
     mergedGift.continueText = DEFAULT_STORE_DATA.giftModal.continueText;
   }
@@ -383,30 +607,53 @@ export function normalizeStoreCmsData(raw: unknown): StoreCmsData {
   const rawStaticPages = Array.isArray(src.staticPages)
     ? src.staticPages
     : DEFAULT_STORE_DATA.staticPages;
-  const cleanedStaticPages = rawStaticPages.map((pg) => {
-    if (pg?.slug === 'about' && (pg.content?.includes('الساعات') || pg.content?.includes('العطور'))) {
-      return DEFAULT_STORE_DATA.staticPages.find((d) => d.slug === 'about') || pg;
+  const cleanedStaticPages = dedupeByKey(
+    rawStaticPages.filter((pg) => pg && pg.slug?.trim() && pg.title?.trim()),
+    (pg) => pg.slug
+  ).map((pg) => {
+    const defPage = DEFAULT_STORE_DATA.staticPages.find((d) => d.slug === pg.slug);
+    if (!defPage) return pg;
+    if (pg.slug === 'about' && containsLegacyIdentityTerm(pg.content)) {
+      return defPage;
+    }
+    if (pg.slug === 'return_policy' && String(pg.content || '').includes('14 يوماً')) {
+      return defPage;
+    }
+    if (pg.slug === 'faq' && !String(pg.content || '').includes('18')) {
+      return defPage;
+    }
+    if (
+      (pg.slug === 'privacy' || pg.slug === 'contact') &&
+      (String(pg.content || '').includes('تحسين تجربتك داخل ا') || !String(pg.content || '').trim())
+    ) {
+      return defPage;
     }
     return pg;
   });
+
+  const rawHomeSections =
+    Array.isArray(src.homeSections) && src.homeSections.length > 0
+      ? dedupeByKey(
+          src.homeSections.filter((s) => s && (s.id === 'header' || s.id === 'banners' || s.id === 'categories')),
+          (s) => s.id
+        )
+      : DEFAULT_STORE_DATA.homeSections;
 
   return {
     general: mergedGeneral,
     cardVisibility: { ...DEFAULT_STORE_DATA.cardVisibility, ...(src.cardVisibility || {}) },
     homeSections:
-      Array.isArray(src.homeSections) && src.homeSections.length > 0
-        ? src.homeSections
-        : DEFAULT_STORE_DATA.homeSections,
+      rawHomeSections.length > 0 ? rawHomeSections : DEFAULT_STORE_DATA.homeSections,
     bottomNav: normalizedBottomNav,
     headerIcons: cleanedHeaderIcons,
-    banners: cleanedBanners,
-    categories: normalizedCategories,
+    banners: cleanedBanners.length > 0 ? cleanedBanners : [DEFAULT_STORE_DATA.banners[0]],
+    categories: finalCategories,
     homeBlocks: cleanedBlocks,
     products: Array.isArray(src.products) ? src.products : [],
     staticPages: cleanedStaticPages,
     giftModal: mergedGift,
     accountGroups: Array.isArray(src.accountGroups)
-      ? src.accountGroups
+      ? dedupeByKey(src.accountGroups.filter((g) => g && g.id && g.title?.trim()), (g) => g.id)
       : DEFAULT_STORE_DATA.accountGroups,
     texts: mergedTexts,
   };

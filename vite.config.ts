@@ -18,7 +18,6 @@ export default defineConfig(() => {
           'icon-512.png',
           'pwa-maskable-512.png',
           'apple-touch-icon.png',
-          'kings-lux-icon.png',
         ],
         manifest: {
           id: '/',

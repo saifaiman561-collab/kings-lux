@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.1.0';
+export const APP_VERSION = '2.1.1';
 
 export const BRAND_IDENTITY_IMAGE =
   '/assets/aistudio/file_00000000b0fc81f48afd5dd0de5077ed_5682389a.png';

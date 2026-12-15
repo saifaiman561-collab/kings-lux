@@ -18,6 +18,8 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -43,9 +45,12 @@ import {
   ORDER_STATUS_LABELS,
   applyAdminTransferDecision,
   calculateOrderPaymentBreakdown,
+  compareSemver,
   deleteCmsEntry,
   evaluateCartCoupon,
+  incrementSemanticVersion,
   normalizeStoreCmsData,
+  pickHighestVersion,
 } from '../utils/cmsLogic';
 import {
   estimateDocPayloadBytes,
@@ -55,13 +60,20 @@ import {
 } from '../utils/firestoreProducts';
 
 const CMS_STORAGE_KEY = 'kings_lux_cms_v2';
+const CMS_FETCH_AT_KEY = 'kings_lux_cms_fetched_at_v2';
 const PRODUCTS_CACHE_KEY = 'kings_lux_products_cache_v2';
+const PRODUCTS_FETCH_AT_KEY = 'kings_lux_products_fetched_at_v2';
+const QUOTA_COOLDOWN_KEY = 'kings_lux_fs_quota_until_v2';
 const CART_STORAGE_KEY = 'kings_lux_cart_v2';
 const FAV_STORAGE_KEY = 'kings_lux_favorites_v2';
 const ORDERS_STORAGE_KEY = 'kings_lux_orders_v2';
 const PROFILE_STORAGE_KEY = 'kings_lux_profile_v2';
 const EXTRAS_STORAGE_KEY = 'kings_lux_account_extras_v2';
 const GIFT_SESSION_KEY = 'kings_lux_gift_dismissed_ver';
+
+const CLIENT_CACHE_TTL_MS = 120 * 1000;
+const QUOTA_COOLDOWN_MS = 3 * 60 * 1000;
+let memoryQuotaCooldownUntil = 0;
 
 function isFirestoreQuotaError(err) {
   const code = err && typeof err === 'object' ? String(err.code || '') : '';
@@ -70,6 +82,62 @@ function isFirestoreQuotaError(err) {
     code === 'resource-exhausted' ||
     /quota exceeded|resource[-_ ]exhausted|429/i.test(msg)
   );
+}
+
+function getQuotaCooldownRemainingMs() {
+  const now = Date.now();
+  let until = memoryQuotaCooldownUntil;
+  try {
+    const raw = sessionStorage.getItem(QUOTA_COOLDOWN_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > until) {
+        until = parsed;
+        memoryQuotaCooldownUntil = parsed;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return until > now ? until - now : 0;
+}
+
+function markFirestoreQuotaExceeded() {
+  const wasActive = getQuotaCooldownRemainingMs() > 0;
+  const until = Date.now() + QUOTA_COOLDOWN_MS;
+  memoryQuotaCooldownUntil = until;
+  try {
+    sessionStorage.setItem(QUOTA_COOLDOWN_KEY, String(until));
+  } catch {
+    // ignore
+  }
+  return !wasActive;
+}
+
+function clearFirestoreQuotaCooldown() {
+  memoryQuotaCooldownUntil = 0;
+  try {
+    sessionStorage.removeItem(QUOTA_COOLDOWN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function readLocalTimestamp(key) {
+  try {
+    const val = Number(localStorage.getItem(key) || 0);
+    return Number.isFinite(val) ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeLocalTimestamp(key, ms = Date.now()) {
+  try {
+    localStorage.setItem(key, String(ms));
+  } catch {
+    // ignore
+  }
 }
 
 const StoreContext = createContext(null);
@@ -94,45 +162,15 @@ function logFirestoreContext(error, operationType, path) {
       emailVerified: auth.currentUser?.emailVerified ?? null,
     },
   };
+  if (isFirestoreQuotaError(error)) {
+    const firstWarning = markFirestoreQuotaExceeded();
+    if (firstWarning) {
+      console.warn('Firestore quota temporarily exceeded:', path, operationType);
+    }
+    return errInfo;
+  }
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   return errInfo;
-}
-
-function decodeFirestoreRestValue(val) {
-  if (!val || typeof val !== 'object') return null;
-  if ('stringValue' in val) return val.stringValue;
-  if ('integerValue' in val) return Number(val.integerValue);
-  if ('doubleValue' in val) return Number(val.doubleValue);
-  if ('booleanValue' in val) return Boolean(val.booleanValue);
-  if ('nullValue' in val) return null;
-  if ('timestampValue' in val) {
-    const ms = Date.parse(val.timestampValue);
-    return Number.isFinite(ms) ? ms : Date.now();
-  }
-  if ('arrayValue' in val) {
-    const arr = val.arrayValue?.values || [];
-    return arr.map((item) => decodeFirestoreRestValue(item));
-  }
-  if ('mapValue' in val) {
-    return decodeFirestoreRestFields(val.mapValue?.fields || {});
-  }
-  return null;
-}
-
-function decodeFirestoreRestFields(fields) {
-  if (!fields || typeof fields !== 'object') return {};
-  const out = {};
-  for (const [k, v] of Object.entries(fields)) {
-    out[k] = decodeFirestoreRestValue(v);
-  }
-  return out;
-}
-
-function getFirestoreRestBaseUrl() {
-  const projectId = firebaseConfig?.projectId;
-  const dbId = firebaseConfig?.firestoreDatabaseId || '(default)';
-  if (!projectId) return null;
-  return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${dbId}/documents`;
 }
 
 export function StoreProvider({ children }) {
@@ -156,7 +194,6 @@ export function StoreProvider({ children }) {
 
   const [firebaseUser, setFirebaseUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
-  const [isDbAdminDoc, setIsDbAdminDoc] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState('');
 
@@ -190,16 +227,19 @@ export function StoreProvider({ children }) {
   const adminUnlockedRef = useRef(false);
   adminUnlockedRef.current = adminUnlocked;
 
-  const [dbSyncStatus, setDbSyncStatus] = useState({
-    connected: false,
-    remoteVersion: '',
-    adminRegistered: false,
-    securityDocSynced: false,
-    lastSyncAt: null,
-    syncing: false,
-    error: '',
+  const [dbSyncStatus, setDbSyncStatus] = useState(() => {
+    const quotaActive = getQuotaCooldownRemainingMs() > 0;
+    return {
+      connected: false,
+      remoteVersion: '',
+      adminRegistered: false,
+      securityDocSynced: false,
+      lastSyncAt: null,
+      syncing: false,
+      quotaExceeded: quotaActive,
+      error: quotaActive ? 'تم تجاوز الحد اليومي المجاني لقراءات قاعدة البيانات مؤقتاً.' : '',
+    };
   });
-  const autoSyncedUidRef = useRef('');
 
   const [cmsDirty, setCmsDirty] = useState(false);
   const [cmsSaving, setCmsSaving] = useState(false);
@@ -224,10 +264,10 @@ export function StoreProvider({ children }) {
   const isFirebaseAdmin = useMemo(() => {
     if (!firebaseUser || !firebaseUser.emailVerified) return false;
     return (
-      firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL ||
-      isDbAdminDoc
+      String(firebaseUser.email || '').trim().toLowerCase() ===
+      BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
     );
-  }, [firebaseUser, isDbAdminDoc]);
+  }, [firebaseUser]);
 
   // Clean up any legacy client-side unlock key from previous versions
   useEffect(() => {
@@ -238,20 +278,10 @@ export function StoreProvider({ children }) {
     }
   }, []);
 
-  // Listen to Firebase Authentication state
+  // Listen to Firebase Authentication state (strictly validate registered admin email)
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
+    const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
-      if (user && user.emailVerified && user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
-        try {
-          const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-          setIsDbAdminDoc(adminSnap.exists());
-        } catch {
-          setIsDbAdminDoc(false);
-        }
-      } else {
-        setIsDbAdminDoc(false);
-      }
       setAuthReady(true);
     });
     return () => unsub();
@@ -264,214 +294,197 @@ export function StoreProvider({ children }) {
     return () => window.removeEventListener('online', handleOnline);
   }, []);
 
-  // Real-time Firestore listener for /products collection (single primary listener; REST fallback only on non-quota listener failure)
+  // Quota-aware products loader:
+  // - Waits for authReady so admin never triggers duplicate guest+admin reads
+  // - Uses 2-minute local TTL cache + one-time getDocs for public visitors
+  // - Reserves onSnapshot solely for authenticated admins when quota is available
   useEffect(() => {
+    if (!authReady) return undefined;
+
     let cancelled = false;
-    const controller = new AbortController();
+    const quotaMsg =
+      'تم تجاوز الحد اليومي المجاني لقراءات قاعدة البيانات مؤقتاً؛ يتم عرض آخر نسخة محفوظة لحين تجدد الحصة اليومية.';
+
+    if (getQuotaCooldownRemainingMs() > 0) {
+      setProductsLoading(false);
+      setProductsError(quotaMsg);
+      setDbSyncStatus((prev) => ({
+        ...prev,
+        quotaExceeded: true,
+        error: 'تم تجاوز الحد اليومي لقراءات قاعدة البيانات المجانية (Quota).',
+      }));
+      return undefined;
+    }
+
+    const cachedFetchedAt = readLocalTimestamp(PRODUCTS_FETCH_AT_KEY);
+    if (
+      !isFirebaseAdmin &&
+      onlineReconnectTick === 0 &&
+      cachedFetchedAt > 0 &&
+      Date.now() - cachedFetchedAt < CLIENT_CACHE_TTL_MS
+    ) {
+      setProductsLoading(false);
+      setProductsError('');
+      return undefined;
+    }
 
     setProductsLoading((prev) => (firestoreProducts.length === 0 ? true : prev));
     setProductsError('');
 
-    const productsQuery = isFirebaseAdmin
-      ? query(collection(db, 'products'), limit(100))
-      : query(collection(db, 'products'), where('visible', '==', true), limit(100));
-
-    const tryProductsRestFallback = async () => {
-      const baseUrl = getFirestoreRestBaseUrl();
-      if (!baseUrl || cancelled) {
-        if (!cancelled) {
-          setProductsLoading(false);
-          setProductsError('تعذر تحميل المنتجات من قاعدة البيانات. يرجى المحاولة مجدداً.');
-        }
-        return;
-      }
+    const applyLoadedProducts = (docs) => {
+      const items = docs.map((docSnap) =>
+        firestoreDocToProduct(docSnap.id, docSnap.data())
+      );
+      items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      setFirestoreProducts(items);
+      setProductsLoading(false);
+      setProductsError('');
+      setDbSyncStatus((prev) => ({ ...prev, connected: true, quotaExceeded: false, error: '' }));
+      writeLocalTimestamp(PRODUCTS_FETCH_AT_KEY);
       try {
-        const headers = {};
-        if (auth.currentUser) {
-          const token = await auth.currentUser.getIdToken().catch(() => '');
-          if (token) headers.Authorization = `Bearer ${token}`;
-        }
-        const res = isFirebaseAdmin
-          ? await fetch(`${baseUrl}/products?pageSize=100`, {
-              signal: controller.signal,
-              headers,
-            })
-          : await fetch(`${baseUrl}:runQuery`, {
-              method: 'POST',
-              signal: controller.signal,
-              headers: {
-                ...headers,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                structuredQuery: {
-                  from: [{ collectionId: 'products' }],
-                  where: {
-                    fieldFilter: {
-                      field: { fieldPath: 'visible' },
-                      op: 'EQUAL',
-                      value: { booleanValue: true },
-                    },
-                  },
-                  limit: 100,
-                },
-              }),
-            });
-        if (res.status === 429) {
-          if (!cancelled) {
-            setProductsLoading(false);
-            setProductsError(
-              'تم تجاوز الحد اليومي المجاني لقراءات قاعدة البيانات مؤقتاً؛ يتم عرض النسخة المحفوظة لحين تجدد الحصة اليومية.'
-            );
-          }
-          return;
-        }
-        if (!res.ok || cancelled) {
-          if (!cancelled) {
-            setProductsLoading(false);
-            setProductsError('تعذر تحميل المنتجات من قاعدة البيانات. يرجى المحاولة مجدداً.');
-          }
-          return;
-        }
-        const json = await res.json();
-        const docs = Array.isArray(json)
-          ? json.map((entry) => entry?.document).filter(Boolean)
-          : Array.isArray(json?.documents)
-            ? json.documents
-            : [];
-        const items = docs
-          .map((d) => {
-            const docId = String(d.name || '').split('/').pop() || '';
-            const data = decodeFirestoreRestFields(d.fields);
-            return firestoreDocToProduct(docId, data);
-          })
-          .filter((item) => (isFirebaseAdmin ? true : item.visible !== false));
-        items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        if (!cancelled) {
-          setFirestoreProducts(items);
-          setProductsLoading(false);
-          setProductsError('');
-          try {
-            localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(items));
-          } catch {
-            // ignore localStorage quota limits
-          }
-        }
+        localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(items));
       } catch {
-        if (!cancelled) {
-          setProductsLoading(false);
-          setProductsError('تعذر تحميل المنتجات من قاعدة البيانات. يرجى المحاولة مجدداً.');
-        }
+        // ignore localStorage quota limits
       }
     };
 
+    const handleProductsFailure = (err) => {
+      logFirestoreContext(err, OperationType.LIST, 'products');
+      setProductsLoading(false);
+      if (isFirestoreQuotaError(err)) {
+        setProductsError(quotaMsg);
+        setDbSyncStatus((prev) => ({
+          ...prev,
+          quotaExceeded: true,
+          error: 'تم تجاوز الحد اليومي لقراءات قاعدة البيانات المجانية (Quota).',
+        }));
+      } else {
+        setProductsError('تعذر تحميل المنتجات من قاعدة البيانات. يرجى المحاولة مجدداً.');
+      }
+    };
+
+    if (!isFirebaseAdmin) {
+      const publicQuery = query(
+        collection(db, 'products'),
+        where('visible', '==', true),
+        limit(60)
+      );
+      void getDocs(publicQuery)
+        .then((snapshot) => {
+          if (!cancelled) applyLoadedProducts(snapshot.docs);
+        })
+        .catch((err) => {
+          if (!cancelled) handleProductsFailure(err);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const adminQuery = query(collection(db, 'products'), limit(60));
     const unsub = onSnapshot(
-      productsQuery,
+      adminQuery,
       (snapshot) => {
-        const items = snapshot.docs.map((docSnap) =>
-          firestoreDocToProduct(docSnap.id, docSnap.data())
-        );
-        items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        setFirestoreProducts(items);
-        setProductsLoading(false);
-        setProductsError('');
-        try {
-          localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(items));
-        } catch {
-          // ignore localStorage quota limits
-        }
+        if (!cancelled) applyLoadedProducts(snapshot.docs);
       },
       (err) => {
-        logFirestoreContext(err, OperationType.LIST, 'products');
-        if (isFirestoreQuotaError(err)) {
-          setProductsLoading(false);
-          setProductsError(
-            'تم تجاوز الحد اليومي المجاني لقراءات قاعدة البيانات مؤقتاً؛ يتم عرض آخر نسخة محفوظة لحين تجدد الحصة اليومية.'
-          );
-          setDbSyncStatus((prev) => ({
-            ...prev,
-            error: 'تم تجاوز الحد اليومي لقراءات قاعدة البيانات المجانية (Quota).',
-          }));
-          return;
-        }
-        void tryProductsRestFallback();
+        if (!cancelled) handleProductsFailure(err);
       }
     );
 
     return () => {
       cancelled = true;
-      controller.abort();
       unsub();
     };
-  }, [isFirebaseAdmin, onlineReconnectTick]);
+  }, [authReady, isFirebaseAdmin, onlineReconnectTick]);
 
-  // Real-time Firestore listener for /settings/store_cms (single listener; REST fallback only on non-quota error)
+  // Always fetch latest /settings/store_cms directly from server on load/reconnect (1 read, quota-guarded)
   useEffect(() => {
-    let cancelled = false;
-    const controller = new AbortController();
+    if (!authReady) return undefined;
+    if (getQuotaCooldownRemainingMs() > 0) return undefined;
 
-    const tryCmsRestFallback = async () => {
-      const baseUrl = getFirestoreRestBaseUrl();
-      if (!baseUrl || cancelled) return;
+    let cancelled = false;
+    const loadLatestCms = async () => {
+      const ref = doc(db, 'settings', 'store_cms');
       try {
-        const res = await fetch(`${baseUrl}/settings/store_cms`, {
-          signal: controller.signal,
-        });
-        if (!res.ok || cancelled) return;
-        const json = await res.json();
-        if (!json?.fields || cancelled) return;
-        const data = decodeFirestoreRestFields(json.fields);
-        const normalized = normalizeStoreCmsData(data);
-        const { products: _ignored, ...restConfig } = normalized;
-        const nextHash = JSON.stringify(restConfig);
-        if (nextHash === lastRemoteCmsHashRef.current) return;
-        lastRemoteCmsHashRef.current = nextHash;
-        setCmsConfig({ ...normalized, products: [] });
-        setDbSyncStatus((prev) => ({ ...prev, connected: true }));
-      } catch {
-        // Silent fallback failure; local cached shell remains active
+        return await getDocFromServer(ref);
+      } catch (srvErr) {
+        if (isFirestoreQuotaError(srvErr)) throw srvErr;
+        return await getDoc(ref);
       }
     };
 
-    const unsub = onSnapshot(
-      doc(db, 'settings', 'store_cms'),
-      (snap) => {
-        if (!snap.exists()) return;
+    void loadLatestCms()
+      .then((snap) => {
+        if (cancelled) return;
+        writeLocalTimestamp(CMS_FETCH_AT_KEY);
+        if (!snap.exists()) {
+          setDbSyncStatus((prev) => ({ ...prev, connected: true, quotaExceeded: false }));
+          return;
+        }
         const data = snap.data();
         const normalized = normalizeStoreCmsData(data);
+        const prevVersion = cmsConfigRef.current?.general?.version || APP_VERSION;
+        const remoteVer = normalized.general.version || APP_VERSION;
+        if (compareSemver(remoteVer, prevVersion) !== 0) {
+          try {
+            localStorage.removeItem(PRODUCTS_FETCH_AT_KEY);
+          } catch {
+            // ignore
+          }
+        }
         const { products: _ignored, ...restConfig } = normalized;
         const nextHash = JSON.stringify(restConfig);
-        if (nextHash === lastRemoteCmsHashRef.current) return;
-        lastRemoteCmsHashRef.current = nextHash;
-        setCmsConfig({ ...normalized, products: [] });
-        setDbSyncStatus((prev) => ({ ...prev, connected: true, error: '' }));
-      },
-      (err) => {
+        if (nextHash !== lastRemoteCmsHashRef.current) {
+          lastRemoteCmsHashRef.current = nextHash;
+          const cleanNext = { ...normalized, products: [] };
+          cmsConfigRef.current = cleanNext;
+          setCmsConfig(cleanNext);
+        }
+        setDbSyncStatus((prev) => ({
+          ...prev,
+          connected: true,
+          remoteVersion: remoteVer,
+          quotaExceeded: false,
+          error: '',
+        }));
+      })
+      .catch((err) => {
+        if (cancelled) return;
         logFirestoreContext(err, OperationType.GET, 'settings/store_cms');
         if (isFirestoreQuotaError(err)) {
           setDbSyncStatus((prev) => ({
             ...prev,
+            quotaExceeded: true,
             error: 'تم تجاوز الحد اليومي لقراءات قاعدة البيانات المجانية (Quota).',
           }));
-          return;
         }
-        void tryCmsRestFallback();
-      }
-    );
+      });
 
     return () => {
       cancelled = true;
-      controller.abort();
-      unsub();
     };
-  }, [onlineReconnectTick]);
+  }, [authReady, isFirebaseAdmin, onlineReconnectTick]);
 
-  // On-demand release status check (called in AdminPanel instead of opening an always-on listener on every visitor)
-  const refreshDbReleaseStatus = useCallback(async () => {
+  // On-demand release status check (called only when AdminPanel is unlocked or explicitly retried)
+  const refreshDbReleaseStatus = useCallback(async (forceRetry = false) => {
+    if (forceRetry) {
+      clearFirestoreQuotaCooldown();
+      setDbSyncStatus((prev) => ({ ...prev, quotaExceeded: false, error: '' }));
+      setOnlineReconnectTick((n) => n + 1);
+    } else if (getQuotaCooldownRemainingMs() > 0) {
+      return { exists: false, quotaExceeded: true };
+    }
+
     try {
       const snap = await getDoc(doc(db, 'settings', 'app_release'));
       if (!snap.exists()) {
-        setDbSyncStatus((prev) => ({ ...prev, connected: true }));
+        setDbSyncStatus((prev) => ({
+          ...prev,
+          connected: true,
+          quotaExceeded: false,
+          error: '',
+        }));
         return { exists: false };
       }
       const data = snap.data() || {};
@@ -480,6 +493,7 @@ export function StoreProvider({ children }) {
         connected: true,
         remoteVersion: typeof data.version === 'string' ? data.version : '',
         securityDocSynced: Boolean(data.adminSecurityHardened),
+        quotaExceeded: false,
         error: '',
       }));
       return { exists: true, version: data.version || '' };
@@ -488,8 +502,10 @@ export function StoreProvider({ children }) {
       if (isFirestoreQuotaError(err)) {
         setDbSyncStatus((prev) => ({
           ...prev,
+          quotaExceeded: true,
           error: 'تم تجاوز الحد اليومي لقراءات قاعدة البيانات المجانية (Quota).',
         }));
+        return { exists: false, quotaExceeded: true };
       }
       return { exists: false, error: true };
     }
@@ -836,35 +852,28 @@ export function StoreProvider({ children }) {
   }, []);
 
   const syncReleaseAndSecurityToDb = useCallback(
-    async (explicitUser = null) => {
+    async (explicitUser = null, { force = false, targetVersion = '' } = {}) => {
       const targetUser = explicitUser || firebaseUser;
-      if (!targetUser || !targetUser.emailVerified) {
-        return { ok: false, error: 'يجب تسجيل الدخول بحساب الإدارة (Google) أولاً.' };
+      const targetEmail = String(targetUser?.email || '').trim().toLowerCase();
+      if (!targetUser || !targetUser.emailVerified || targetEmail !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+        return { ok: false, error: `غير مصرح. يرجى تسجيل الدخول بالبريد الإداري (${BOOTSTRAPPED_ADMIN_EMAIL}) أولاً.` };
       }
-      const isPrimaryAdmin = targetUser.email === BOOTSTRAPPED_ADMIN_EMAIL;
-      if (!isPrimaryAdmin && !isDbAdminDoc) {
-        return { ok: false, error: 'هذا الحساب غير مسجل بصلاحيات الإدارة.' };
+      if (force) {
+        clearFirestoreQuotaCooldown();
+      } else if (getQuotaCooldownRemainingMs() > 0) {
+        const msg =
+          'تم تجاوز الحصة اليومية المجانية لقاعدة البيانات مؤقتاً. أعد المحاولة بعد تجدد الحصة اليومية أو ترقية الخطة.';
+        setDbSyncStatus((prev) => ({ ...prev, quotaExceeded: true, error: msg }));
+        return { ok: false, error: msg };
       }
 
+      const resolvedVersion = pickHighestVersion(
+        targetVersion,
+        cmsConfigRef.current?.general?.version,
+        APP_VERSION
+      );
       setDbSyncStatus((prev) => ({ ...prev, syncing: true, error: '' }));
       try {
-        const adminDocRef = doc(db, 'admins', targetUser.uid);
-        let adminDocExists = false;
-        try {
-          const adminSnap = await getDoc(adminDocRef);
-          adminDocExists = adminSnap.exists();
-          if (!adminDocExists && isPrimaryAdmin) {
-            await setDoc(adminDocRef, {
-              uid: targetUser.uid,
-              email: targetUser.email || BOOTSTRAPPED_ADMIN_EMAIL,
-              createdAt: serverTimestamp(),
-            });
-            adminDocExists = true;
-          }
-        } catch (err) {
-          logFirestoreContext(err, OperationType.WRITE, `admins/${targetUser.uid}`);
-        }
-
         const updatedBy = String(targetUser.email || targetUser.uid).slice(0, 120);
         const buildDate = new Date().toISOString().slice(0, 10);
         const currentGeneral = cmsConfigRef.current?.general || {};
@@ -885,7 +894,7 @@ export function StoreProvider({ children }) {
         });
 
         await setDoc(doc(db, 'settings', 'app_release'), {
-          version: APP_VERSION,
+          version: resolvedVersion,
           buildDate,
           projectId: String(firebaseConfig.projectId || '').slice(0, 128),
           databaseId: String(firebaseConfig.firestoreDatabaseId || '').slice(0, 160),
@@ -900,50 +909,52 @@ export function StoreProvider({ children }) {
           requireGoogleAuth: true,
           requireServerSession: true,
           primaryAdminEmail: BOOTSTRAPPED_ADMIN_EMAIL,
-          registeredVersion: APP_VERSION,
+          registeredVersion: resolvedVersion,
           updatedBy,
           updatedAt: serverTimestamp(),
         });
 
         setDbSyncStatus({
           connected: true,
-          remoteVersion: APP_VERSION,
-          adminRegistered: adminDocExists || isPrimaryAdmin,
+          remoteVersion: resolvedVersion,
+          adminRegistered: true,
           securityDocSynced: true,
           lastSyncAt: new Date().toISOString(),
           syncing: false,
+          quotaExceeded: false,
           error: '',
         });
-        return { ok: true, version: APP_VERSION };
+        return { ok: true, version: resolvedVersion };
       } catch (err) {
         logFirestoreContext(err, OperationType.WRITE, 'settings/app_release');
-        const msg = isFirestoreQuotaError(err)
+        const quotaHit = isFirestoreQuotaError(err);
+        const msg = quotaHit
           ? 'تم تجاوز الحصة اليومية المجانية لقواعد/عمليات قاعدة البيانات. أعد المحاولة بعد تجدد الحصة اليومية أو ترقية الخطة.'
           : 'تعذر مزامنة بيانات الإصدار والأمان في قاعدة البيانات.';
-        setDbSyncStatus((prev) => ({ ...prev, syncing: false, error: msg }));
+        setDbSyncStatus((prev) => ({
+          ...prev,
+          syncing: false,
+          quotaExceeded: quotaHit || prev.quotaExceeded,
+          error: msg,
+        }));
         return { ok: false, error: msg };
       }
     },
-    [firebaseUser, isDbAdminDoc]
+    [firebaseUser]
   );
 
-  // Automatically register/sync /admins/{uid}, /settings/app_release, and /settings/admin_security on verified admin sign-in
-  useEffect(() => {
-    if (!isFirebaseAdmin || !firebaseUser?.uid) {
-      autoSyncedUidRef.current = '';
-      return;
-    }
-    if (autoSyncedUidRef.current === firebaseUser.uid) return;
-    autoSyncedUidRef.current = firebaseUser.uid;
-    void syncReleaseAndSecurityToDb(firebaseUser);
-  }, [isFirebaseAdmin, firebaseUser, syncReleaseAndSecurityToDb]);
-
   const persistCmsPayloadToFirestore = useCallback(
-    async (configToSave, forceWrite = false) => {
-      const { products: _dropProducts, ...rawRest } = configToSave;
+    async (configToSave, forceWrite = false, explicitVersion = '') => {
+      const normalized = normalizeStoreCmsData(configToSave);
+      const { products: _dropProducts, ...rawRest } = normalized;
+      const resolvedVersion = pickHighestVersion(
+        explicitVersion,
+        rawRest.general?.version,
+        APP_VERSION
+      );
       const sanitizedGeneral = {
-        ...(rawRest.general || {}),
-        version: APP_VERSION,
+        ...rawRest.general,
+        version: resolvedVersion,
         adminPassword: '',
       };
       const restConfig = {
@@ -969,12 +980,12 @@ export function StoreProvider({ children }) {
 
       if (!isFirebaseAdmin || !firebaseUser?.uid) {
         setCmsDirty(false);
-        return { ok: true, cloudSynced: false };
+        return { ok: true, cloudSynced: false, version: resolvedVersion };
       }
 
       if (!forceWrite && hash === lastRemoteCmsHashRef.current) {
         setCmsDirty(false);
-        return { ok: true, cloudSynced: true };
+        return { ok: true, cloudSynced: true, version: resolvedVersion };
       }
 
       const payload = {
@@ -1000,17 +1011,36 @@ export function StoreProvider({ children }) {
         return { ok: false, error: msg };
       }
 
+      if (forceWrite) {
+        clearFirestoreQuotaCooldown();
+      } else if (getQuotaCooldownRemainingMs() > 0) {
+        return {
+          ok: false,
+          error:
+            'تم تجاوز الحد اليومي المجاني لقاعدة البيانات مؤقتاً. التغييرات محفوظة محلياً وستُرفع بعد تجدد الحصة أو ترقية الخطة.',
+        };
+      }
+
       try {
         await setDoc(doc(db, 'settings', 'store_cms'), payload);
         lastRemoteCmsHashRef.current = hash;
+        writeLocalTimestamp(CMS_FETCH_AT_KEY);
         setStorageError('');
         setCmsDirty(false);
-        return { ok: true, cloudSynced: true };
+        return { ok: true, cloudSynced: true, version: resolvedVersion };
       } catch (err) {
         logFirestoreContext(err, OperationType.WRITE, 'settings/store_cms');
+        const quotaHit = isFirestoreQuotaError(err);
+        if (quotaHit) {
+          setDbSyncStatus((prev) => ({
+            ...prev,
+            quotaExceeded: true,
+            error: 'تم تجاوز الحد اليومي لقراءات قاعدة البيانات المجانية (Quota).',
+          }));
+        }
         return {
           ok: false,
-          error: isFirestoreQuotaError(err)
+          error: quotaHit
             ? 'تم تجاوز الحد اليومي المجاني لقاعدة البيانات مؤقتاً. التغييرات محفوظة محلياً وستُرفع بعد تجدد الحصة أو ترقية الخطة.'
             : 'تعذر حفظ التغييرات في قاعدة البيانات. تأكد من صلاحيات حساب الإدارة واتصالك بالإنترنت.',
         };
@@ -1041,22 +1071,52 @@ export function StoreProvider({ children }) {
     }
     setCmsSaving(true);
     try {
-      const cmsRes = await persistCmsPayloadToFirestore(cmsConfigRef.current, true);
-      if (cmsRes?.ok && cmsRes.cloudSynced && isFirebaseAdmin && firebaseUser?.uid) {
-        const releaseRes = await syncReleaseAndSecurityToDb(firebaseUser);
+      const baseVersion = pickHighestVersion(
+        cmsConfigRef.current?.general?.version,
+        dbSyncStatus.remoteVersion,
+        APP_VERSION
+      );
+      const nextVersion = incrementSemanticVersion(baseVersion, APP_VERSION);
+      const bumpedNormalized = normalizeStoreCmsData({
+        ...cmsConfigRef.current,
+        general: {
+          ...(cmsConfigRef.current?.general || {}),
+          version: nextVersion,
+        },
+      });
+      const cleanState = { ...bumpedNormalized, products: [] };
+      cmsConfigRef.current = cleanState;
+      setCmsConfig(cleanState);
+
+      const cmsRes = await persistCmsPayloadToFirestore(cleanState, true, nextVersion);
+      if (!cmsRes?.ok) {
+        return cmsRes;
+      }
+      if (cmsRes.cloudSynced && isFirebaseAdmin && firebaseUser?.uid) {
+        const releaseRes = await syncReleaseAndSecurityToDb(firebaseUser, {
+          force: true,
+          targetVersion: nextVersion,
+        });
         if (!releaseRes?.ok) {
           return {
             ok: false,
             cloudSynced: false,
+            version: nextVersion,
             error: releaseRes?.error || 'تم حفظ الإعدادات وتعذر تحديث سجل الإصدار والأمان.',
           };
         }
       }
-      return cmsRes;
+      return { ...cmsRes, version: nextVersion };
     } finally {
       setCmsSaving(false);
     }
-  }, [persistCmsPayloadToFirestore, isFirebaseAdmin, firebaseUser, syncReleaseAndSecurityToDb]);
+  }, [
+    persistCmsPayloadToFirestore,
+    isFirebaseAdmin,
+    firebaseUser,
+    syncReleaseAndSecurityToDb,
+    dbSyncStatus.remoteVersion,
+  ]);
 
   // Admin CMS mutation methods — immediate UI state + debounced cloud sync
   const updateCms = useCallback(
@@ -1344,6 +1404,94 @@ export function StoreProvider({ children }) {
     [getAdminAuthHeaders]
   );
 
+  const exchangeGoogleUserForAdminSession = useCallback(async (user) => {
+    const email = String(user?.email || '').trim().toLowerCase();
+    const allowed = Boolean(
+      user &&
+        user.emailVerified &&
+        email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+    );
+    if (!allowed) {
+      await signOut(auth).catch(() => {});
+      return {
+        ok: false,
+        error: `تم الدخول بحساب (${user?.email || 'غير معروف'}) ولكنه غير مصرح له بصلاحيات الإدارة. المسموح فقط: ${BOOTSTRAPPED_ADMIN_EMAIL}`,
+      };
+    }
+
+    const idToken = await user.getIdToken(true);
+    const res = await fetch('/api/admin/login-google', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-requested-with': 'KingsLux',
+      },
+      body: JSON.stringify({ idToken }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.ok && json?.authenticated) {
+      const token = typeof json.token === 'string' ? json.token : '';
+      adminSessionTokenRef.current = token;
+      setAdminSessionToken(token);
+      setAdminUnlocked(true);
+      return { ok: true, email: user.email };
+    }
+    return {
+      ok: false,
+      error: json?.error || 'تعذر توثيق جلسة Google على الخادم.',
+    };
+  }, []);
+
+  const unlockAdminWithGoogle = useCallback(async () => {
+    setAuthBusy(true);
+    setAuthMessage('');
+    try {
+      // If the verified authorized admin is already signed into Firebase Auth in this browser, reuse their session cleanly without popup friction; otherwise prompt Google Sign-In
+      const existingEmail = String(auth.currentUser?.email || '').trim().toLowerCase();
+      let targetUser =
+        auth.currentUser &&
+        auth.currentUser.emailVerified &&
+        existingEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+          ? auth.currentUser
+          : null;
+
+      if (!targetUser) {
+        const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+        targetUser = result.user;
+      }
+
+      if (!targetUser) {
+        return { ok: false, error: 'تعذر إتمام تسجيل الدخول بحساب Google.' };
+      }
+
+      const sessionRes = await exchangeGoogleUserForAdminSession(targetUser);
+      if (!sessionRes.ok) {
+        setAuthMessage(sessionRes.error || '');
+        return sessionRes;
+      }
+      setAuthMessage('تم تسجيل الدخول بحساب الإدارة المعتمد بنجاح.');
+      return { ok: true };
+    } catch (err) {
+      const code = err && typeof err === 'object' ? err.code : '';
+      let msg = 'تعذر تسجيل الدخول عبر Google. تأكد من السماح بالنوافذ المنبثقة.';
+      if (code === 'auth/popup-closed-by-user') {
+        msg = 'تم إغلاق نافذة تسجيل الدخول.';
+      } else if (code === 'auth/popup-blocked') {
+        msg = 'تم حظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة لهذا الموقع ثم المحاولة مجدداً.';
+      } else if (code === 'auth/network-request-failed') {
+        msg =
+          'تعذر الاتصال بنافذة Google بسبب قيود المتصفح أو ضعف الشبكة. جرّب فتح المتجر في تبويب مستقل.';
+      } else if (code === 'auth/unauthorized-domain') {
+        msg = 'هذا النطاق غير مصرح له بتسجيل الدخول عبر Google في إعدادات Firebase Auth.';
+      }
+      setAuthMessage(msg);
+      return { ok: false, error: msg };
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [exchangeGoogleUserForAdminSession]);
+
   const signInAdminWithGoogle = useCallback(async () => {
     setAuthBusy(true);
     setAuthMessage('');
@@ -1352,18 +1500,13 @@ export function StoreProvider({ children }) {
       const user = result.user;
       if (!user) return false;
 
-      let allowed = user.emailVerified && user.email === BOOTSTRAPPED_ADMIN_EMAIL;
-      if (!allowed && user.emailVerified) {
-        try {
-          const snap = await getDoc(doc(db, 'admins', user.uid));
-          allowed = snap.exists();
-          setIsDbAdminDoc(allowed);
-        } catch {
-          allowed = false;
-        }
-      }
+      const email = String(user.email || '').trim().toLowerCase();
+      const allowed = Boolean(
+        user.emailVerified && email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+      );
 
       if (!allowed) {
+        await signOut(auth).catch(() => {});
         setAuthMessage(
           `تم الدخول بحساب (${user.email || 'غير معروف'}) ولكنه غير مصرح له بصلاحيات الإدارة. يرجى استخدام البريد الإداري (${BOOTSTRAPPED_ADMIN_EMAIL}).`
         );
@@ -1397,7 +1540,6 @@ export function StoreProvider({ children }) {
     setAuthBusy(true);
     try {
       await signOut(auth);
-      setIsDbAdminDoc(false);
       setAuthMessage('');
     } catch (err) {
       console.error('Admin signOut error:', err);
@@ -1490,6 +1632,7 @@ export function StoreProvider({ children }) {
       adminSessionToken,
       getAdminAuthHeaders,
       unlockAdmin,
+      unlockAdminWithGoogle,
       changeAdminPassword,
       lockAdmin,
       dbSyncStatus,
@@ -1546,6 +1689,7 @@ export function StoreProvider({ children }) {
       adminSessionToken,
       getAdminAuthHeaders,
       unlockAdmin,
+      unlockAdminWithGoogle,
       changeAdminPassword,
       lockAdmin,
       dbSyncStatus,

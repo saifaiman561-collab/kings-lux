@@ -77,10 +77,10 @@ export default function AdminPanel() {
     deleteFirestoreProduct,
     adminUnlocked,
     unlockAdmin,
+    unlockAdminWithGoogle,
     lockAdmin,
     getAdminAuthHeaders,
     dbSyncStatus,
-    syncReleaseAndSecurityToDb,
     refreshDbReleaseStatus,
     firebaseUser,
     isFirebaseAdmin,
@@ -97,6 +97,7 @@ export default function AdminPanel() {
   const [unlocking, setUnlocking] = useState(false);
   const [downloadingRelease, setDownloadingRelease] = useState(false);
   const [authError, setAuthError] = useState('');
+  const activeStoreVersion = cms?.general?.version || dbSyncStatus?.remoteVersion || APP_VERSION;
   const [activeTab, setActiveTab] = useState('products');
   const [importFeedback, setImportFeedback] = useState('');
   const [saveBanner, setSaveBanner] = useState(null);
@@ -117,10 +118,11 @@ export default function AdminPanel() {
     };
   }, []);
 
-  // Refresh registered DB release status once on mount (instead of an always-on visitor listener)
+  // Refresh registered DB release status once when admin unlocks panel (instead of on locked gate or customer views)
   useEffect(() => {
+    if (!adminUnlocked) return;
     void refreshDbReleaseStatus?.();
-  }, [refreshDbReleaseStatus]);
+  }, [adminUnlocked, refreshDbReleaseStatus]);
 
   // Lock Admin Panel automatically whenever the user exits the admin route/page
   useEffect(() => {
@@ -186,17 +188,18 @@ export default function AdminPanel() {
         saveConfirmedTimerRef.current = null;
       }, 4500);
 
+      const savedVer = result?.version || activeStoreVersion;
       if (result.cloudSynced) {
         setSaveBanner({
           status: 'saved_cloud',
-          title: 'تم حفظ التغييرات ومزامنتها بنجاح',
-          detail: 'التعديلات مفعّلة الآن وظهرت فوراً على جميع الأجهزة وفي التطبيق الرئيسي.',
+          title: `تم حفظ التغييرات في القاعدة — النسخة الجديدة v${savedVer}`,
+          detail: `تم رفع رقم الإصدار تلقائياً إلى v${savedVer} ومزامنته فورياً ليظهر على المتجر والتطبيق في كل الأجهزة.`,
         });
       } else {
         setSaveBanner({
           status: 'saved_local',
-          title: 'تم حفظ التغييرات محلياً فقط على هذا المتصفح',
-          detail: 'لإظهار التعديلات فوراً على جميع الأجهزة وفي التطبيق الرئيسي، اربط حساب الإدارة (Google) ثم اضغط «حفظ التغييرات».',
+          title: `تم تجهيز النسخة v${savedVer} وحفظها محلياً فقط`,
+          detail: 'لرفع التغييرات والنسخة الجديدة إلى قاعدة البيانات فوراً، سجّل الدخول بحساب الإدارة المعتمد (Google) ثم اضغط «حفظ التغييرات».',
         });
       }
     } catch {
@@ -265,6 +268,15 @@ export default function AdminPanel() {
     }
   };
 
+  const handleGoogleUnlock = async () => {
+    if (unlocking || authBusy) return;
+    setAuthError('');
+    const res = await unlockAdminWithGoogle();
+    if (!res?.ok) {
+      setAuthError(res?.error || 'تعذر تسجيل الدخول بحساب Google.');
+    }
+  };
+
   const handleDownloadFullRelease = async () => {
     if (downloadingRelease) return;
     setDownloadingRelease(true);
@@ -311,7 +323,8 @@ export default function AdminPanel() {
       setImportFeedback('يرجى ربط حساب الإدارة (Google) أولاً لتأكيد الحفظ في قاعدة البيانات.');
       return;
     }
-    setImportFeedback(`تم حفظ كامل المتجر وتثبيت الإصدار (v${APP_VERSION}) والأمان في قاعدة البيانات.`);
+    const confirmedVer = cmsRes.version || activeStoreVersion;
+    setImportFeedback(`تم حفظ كامل المتجر وتثبيت الإصدار (v${confirmedVer}) والأمان في قاعدة البيانات.`);
   };
 
   const handleImportFile = async (e) => {
@@ -330,10 +343,7 @@ export default function AdminPanel() {
   if (!adminUnlocked) {
     return (
       <main className="min-h-screen flex items-center justify-center px-4 py-12">
-        <form
-          onSubmit={handleUnlock}
-          className="w-full max-w-sm rounded-3xl card-kings p-6 space-y-5 text-center"
-        >
+        <div className="w-full max-w-sm rounded-3xl card-kings p-6 space-y-5 text-center">
           <div className="mx-auto h-16 w-16 rounded-2xl border-2 border-[#F0C14B] overflow-hidden shadow-[0_0_20px_rgba(240,193,75,0.3)]">
             <img
               src={cms.general.logoUrl || BRAND_IDENTITY_IMAGE}
@@ -342,42 +352,86 @@ export default function AdminPanel() {
             />
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <h1 className="text-lg font-extrabold text-gold-metallic">
               لوحة تحكم {cms.general.storeName}
             </h1>
             <p className="text-xs text-[#CDB8A4]">
-              أدخل رمز المرور المحمي لإدارة محتوى المتجر (الإصدار v{APP_VERSION})
+              سجّل الدخول بكلمة المرور أو بحساب Google الإداري المعتمد
             </p>
+            <div className="flex items-center justify-center gap-2 pt-0.5">
+              <span
+                dir="ltr"
+                className="inline-block rounded-xl border border-[#F0C14B]/45 bg-[#07060A] px-3 py-0.5 font-mono text-[11px] font-extrabold text-[#F0C14B]"
+              >
+                v{APP_VERSION}
+              </span>
+              {activeStoreVersion !== APP_VERSION && (
+                <span
+                  dir="ltr"
+                  className="inline-block rounded-xl border border-[#D4A017]/30 bg-[#07060A] px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#CDB8A4]"
+                >
+                  DB: v{activeStoreVersion}
+                </span>
+              )}
+            </div>
           </div>
 
-          <input
-            type="password"
-            inputMode="numeric"
-            value={passcode}
-            disabled={unlocking}
-            onChange={(e) => {
-              setPasscode(e.target.value);
-              if (authError) setAuthError('');
-            }}
-            placeholder="أدخل كلمة المرور"
-            autoFocus
-            className="w-full rounded-2xl border border-[#D4A017]/40 bg-[#07060A] px-4 py-3 text-center text-sm font-mono text-[#FFF6E8] focus:border-[#F0C14B] focus:outline-none disabled:opacity-60"
-          />
+          <form onSubmit={handleUnlock} className="space-y-3">
+            <input
+              type="password"
+              inputMode="numeric"
+              value={passcode}
+              disabled={unlocking || authBusy}
+              onChange={(e) => {
+                setPasscode(e.target.value);
+                if (authError) setAuthError('');
+              }}
+              placeholder="أدخل كلمة المرور"
+              autoFocus
+              className="w-full rounded-2xl border border-[#D4A017]/40 bg-[#07060A] px-4 py-3 text-center text-sm font-mono text-[#FFF6E8] focus:border-[#F0C14B] focus:outline-none disabled:opacity-60"
+            />
 
-          {authError && <p className="text-xs font-bold text-[#FF1744]">{authError}</p>}
+            {(authError || authMessage) && (
+              <p className="text-xs font-bold text-[#FF1744] leading-relaxed">
+                {authError || authMessage}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={unlocking || authBusy}
+              className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-2xl btn-gold-metallic text-sm disabled:opacity-65"
+            >
+              {unlocking ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <ShieldCheck className="h-4 w-4" />
+              )}
+              <span>{unlocking ? 'جاري التحقق الآمن...' : 'دخول لوحة التحكم'}</span>
+            </button>
+          </form>
+
+          <div className="relative flex items-center justify-center py-0.5">
+            <div className="h-px w-full bg-[#D4A017]/20" />
+            <span className="shrink-0 bg-[#140C12] px-2.5 text-[10px] font-bold text-[#CDB8A4]">
+              أو بحساب الإدارة المعتمد
+            </span>
+            <div className="h-px w-full bg-[#D4A017]/20" />
+          </div>
 
           <button
-            type="submit"
-            disabled={unlocking}
-            className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-2xl btn-gold-metallic text-sm disabled:opacity-65"
+            type="button"
+            disabled={unlocking || authBusy}
+            onClick={handleGoogleUnlock}
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-2xl border border-[#F0C14B]/55 bg-[#07060A] px-4 text-xs font-extrabold text-[#FFF1B8] hover:border-[#F0C14B] hover:bg-[#1C1018] disabled:opacity-60 transition-colors"
           >
-            {unlocking ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+            {authBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin text-[#F0C14B]" />
             ) : (
-              <ShieldCheck className="h-4 w-4" />
+              <LogIn className="h-4 w-4 text-[#F0C14B]" />
             )}
-            <span>{unlocking ? 'جاري التحقق الآمن...' : 'دخول لوحة التحكم'}</span>
+            <span>{authBusy ? 'جاري التحقق عبر Google...' : 'تسجيل الدخول بحساب Google'}</span>
           </button>
 
           <Link
@@ -387,7 +441,7 @@ export default function AdminPanel() {
             <ArrowRight className="h-3.5 w-3.5" />
             <span>العودة للمتجر</span>
           </Link>
-        </form>
+        </div>
       </main>
     );
   }
@@ -574,16 +628,16 @@ export default function AdminPanel() {
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                disabled={dbSyncStatus?.syncing}
+                disabled={dbSyncStatus?.syncing || cmsSaving}
                 onClick={handleManualDbSync}
                 className="inline-flex items-center gap-1 rounded-xl border border-[#F0C14B]/40 bg-[#140C12] px-2.5 py-1 text-[11px] font-bold text-[#F0C14B] hover:border-[#F0C14B] disabled:opacity-60"
               >
-                {dbSyncStatus?.syncing ? (
+                {dbSyncStatus?.syncing || cmsSaving ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
                 ) : (
                   <RefreshCw className="h-3 w-3" />
                 )}
-                <span>تأكيد تسجيل v{APP_VERSION} والأمان</span>
+                <span>تحديث ورفع النسخة في القاعدة</span>
               </button>
               <button
                 type="button"
@@ -617,8 +671,8 @@ export default function AdminPanel() {
                 الإصدار المسجل:{' '}
                 <strong dir="ltr" className="text-[#F0C14B]">
                   {dbSyncStatus?.remoteVersion
-                    ? `v${dbSyncStatus.remoteVersion} (مؤكد في القاعدة)`
-                    : `v${APP_VERSION} (محلي — بانتظار المزامنة)`}
+                    ? `v${activeStoreVersion} (مؤكد في القاعدة)`
+                    : `v${activeStoreVersion} (بانتظار الحفظ)`}
                 </strong>
               </span>
             </span>
@@ -632,16 +686,38 @@ export default function AdminPanel() {
               </span>
             </span>
           </div>
-          <span
-            className={`text-[10px] ${dbSyncStatus?.error ? 'text-[#FF4FA3] font-bold' : 'text-[#CDB8A4]/85'}`}
-            dir={dbSyncStatus?.error ? 'rtl' : 'ltr'}
-          >
-            {dbSyncStatus?.error
-              ? dbSyncStatus.error
-              : dbSyncStatus?.connected
-                ? 'DB CONNECTED'
-                : 'SYNCING DB'}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {dbSyncStatus?.quotaExceeded && (
+              <>
+                <a
+                  href="https://console.firebase.google.com/project/majestic-kit-l01dl/firestore/databases/ai-studio-kingsluxstore-0384467f-9cc5-414b-8202-c764960d967d/data?openUpgradeDialog=true"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#FF2D78]/60 bg-[#FF2D78]/15 px-2 py-0.5 text-[10px] font-bold text-[#FFF1B8] hover:border-[#FF2D78]"
+                >
+                  <span>ترقية حصة القاعدة</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => void refreshDbReleaseStatus?.(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#F0C14B]/45 bg-[#140C12] px-2 py-0.5 text-[10px] font-bold text-[#F0C14B] hover:border-[#F0C14B]"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>إعادة المحاولة</span>
+                </button>
+              </>
+            )}
+            <span
+              className={`text-[10px] ${dbSyncStatus?.error ? 'text-[#FF4FA3] font-bold' : 'text-[#CDB8A4]/85'}`}
+              dir={dbSyncStatus?.error ? 'rtl' : 'ltr'}
+            >
+              {dbSyncStatus?.error
+                ? dbSyncStatus.error
+                : dbSyncStatus?.connected
+                  ? 'DB CONNECTED'
+                  : 'READY'}
+            </span>
+          </div>
         </div>
 
         {saveBanner && (

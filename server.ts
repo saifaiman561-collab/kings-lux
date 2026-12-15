@@ -13,12 +13,24 @@ import {
   type BatchAnalyzeItemInput,
 } from './src/server/geminiAnalyze.ts';
 
+const APP_VERSION = '2.1.1';
+const ADMIN_ALLOWED_EMAIL = 'saifaiman561@gmail.com';
 const PORT = Number(process.env.PORT || 3000);
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const CREDENTIALS_DIR = path.resolve(process.cwd(), '.data');
 const CREDENTIALS_FILE = path.join(CREDENTIALS_DIR, 'admin-credentials.json');
 const SESSION_COOKIE_NAME = 'kl_admin_session';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+function readFirebaseApiKey(): string {
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { apiKey?: string };
+    return typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : '';
+  } catch {
+    return '';
+  }
+}
 
 // Salted scrypt digest of the initial admin passcode (never stores plaintext passcode in code)
 const INITIAL_CREDENTIAL = {
@@ -115,12 +127,15 @@ function verifyAdminPasscode(candidate: string): boolean {
     const candidateHash = hashPasscode(normalized, persisted.salt);
     return timingSafeHexEqual(candidateHash, persisted.hash);
   }
+  const initialHash = hashPasscode(normalized, INITIAL_CREDENTIAL.salt);
+  if (timingSafeHexEqual(initialHash, INITIAL_CREDENTIAL.hash)) {
+    return true;
+  }
   const envPasscode = normalizePasscodeInput(process.env.ADMIN_PASSCODE || '');
   if (envPasscode && envPasscode.length > 0) {
     return timingSafeStringEqual(normalized, envPasscode);
   }
-  const initialHash = hashPasscode(normalized, INITIAL_CREDENTIAL.salt);
-  return timingSafeHexEqual(initialHash, INITIAL_CREDENTIAL.hash);
+  return false;
 }
 
 function signSessionToken(jti: string, expiresAt: number): string {
@@ -311,7 +326,6 @@ const EXPORT_EXCLUDED_FILES = new Set([
   '.env.local',
   '.env.production',
   '.env.development',
-  'debug.keystore',
 ]);
 
 function collectProjectFiles(rootDir: string, currentDir = rootDir): string[] {
@@ -548,8 +562,23 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'kings-lux-store', version: '2.1.0' });
+    res.json({ ok: true, service: 'kings-lux-store', version: APP_VERSION });
   });
+
+  function issueAdminSession(req: Request, res: Response) {
+    const now = Date.now();
+    for (const [existingJti, existingRecord] of activeSessions.entries()) {
+      if (existingRecord.expiresAt <= now) {
+        activeSessions.delete(existingJti);
+      }
+    }
+    const jti = crypto.randomBytes(24).toString('hex');
+    const expiresAt = now + SESSION_TTL_MS;
+    activeSessions.set(jti, { jti, expiresAt });
+    const token = signSessionToken(jti, expiresAt);
+    setSessionCookie(req, res, token);
+    return { token, expiresAt };
+  }
 
   app.post('/api/admin/login', (req, res) => {
     const clientIp = req.ip || 'unknown';
@@ -572,20 +601,7 @@ async function startServer() {
     }
 
     loginRateLimiter.delete(clientIp);
-
-    const now = Date.now();
-    for (const [existingJti, existingRecord] of activeSessions.entries()) {
-      if (existingRecord.expiresAt <= now) {
-        activeSessions.delete(existingJti);
-      }
-    }
-
-    const jti = crypto.randomBytes(24).toString('hex');
-    const expiresAt = now + SESSION_TTL_MS;
-    activeSessions.set(jti, { jti, expiresAt });
-
-    const token = signSessionToken(jti, expiresAt);
-    setSessionCookie(req, res, token);
+    const { token, expiresAt } = issueAdminSession(req, res);
 
     res.json({
       ok: true,
@@ -593,6 +609,82 @@ async function startServer() {
       token,
       expiresAt,
     });
+  });
+
+  app.post('/api/admin/login-google', requireCsrfHeader, async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    const rate = checkRateLimit(clientIp);
+    if (!rate.allowed) {
+      res.status(429).json({
+        ok: false,
+        error: `تم تجاوز الحد المسموح من المحاولات. يرجى الانتظار ${rate.retryAfterSec} ثانية.`,
+      });
+      return;
+    }
+
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    if (!idToken || idToken.length < 32 || idToken.length > 8192) {
+      res.status(400).json({
+        ok: false,
+        error: 'رمز المصادقة من Google غير صالح.',
+      });
+      return;
+    }
+
+    const firebaseApiKey = readFirebaseApiKey();
+    if (!firebaseApiKey) {
+      res.status(500).json({
+        ok: false,
+        error: 'إعدادات Firebase Auth غير متوفرة على الخادم.',
+      });
+      return;
+    }
+
+    try {
+      const verifyResp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseApiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        }
+      );
+      if (!verifyResp.ok) {
+        res.status(401).json({
+          ok: false,
+          error: 'تعذر التحقق من جلسة Google عبر Firebase Auth.',
+        });
+        return;
+      }
+
+      const data = (await verifyResp.json()) as {
+        users?: Array<{ email?: string; emailVerified?: boolean; localId?: string }>;
+      };
+      const user = data?.users?.[0];
+      const userEmail = String(user?.email || '').trim().toLowerCase();
+      if (!user || !user.emailVerified || userEmail !== ADMIN_ALLOWED_EMAIL) {
+        res.status(403).json({
+          ok: false,
+          error: `غير مصرح لهذا الحساب (${user?.email || 'غير معروف'}) بدخول لوحة التحكم. المسموح فقط: ${ADMIN_ALLOWED_EMAIL}`,
+        });
+        return;
+      }
+
+      loginRateLimiter.delete(clientIp);
+      const { token, expiresAt } = issueAdminSession(req, res);
+      res.json({
+        ok: true,
+        authenticated: true,
+        email: user.email,
+        token,
+        expiresAt,
+      });
+    } catch {
+      res.status(500).json({
+        ok: false,
+        error: 'تعذر الاتصال بخدمة التحقق من حساب Google حالياً.',
+      });
+    }
   });
 
   app.get('/api/admin/session', (req, res) => {
@@ -667,7 +759,7 @@ async function startServer() {
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader(
         'Content-Disposition',
-        'attachment; filename="kings-lux-store-v2.1.0-release.zip"'
+        `attachment; filename="kings-lux-store-v${APP_VERSION}-release.zip"`
       );
       res.setHeader('Cache-Control', 'no-store');
       res.send(zipBuffer);

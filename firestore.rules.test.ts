@@ -20,7 +20,7 @@ function isVerifiedUser(auth: AuthContext | null): boolean {
 }
 
 function isAdmin(auth: AuthContext | null): boolean {
-  return isVerifiedUser(auth) && (auth!.email === 'saifaiman561@gmail.com' || auth!.isDbAdmin === true);
+  return isVerifiedUser(auth) && auth!.email === 'saifaiman561@gmail.com';
 }
 
 const REQUIRED_ORDER_KEYS = [
@@ -229,13 +229,22 @@ test('Dirty Dozen #1: Shadow Field Injection on Order returns PERMISSION_DENIED'
   assert.equal(evaluateCreateOrder(verifiedCustomer, 'ord_001', payload), 'PERMISSION_DENIED');
 });
 
-test('Dirty Dozen #2: Unverified Admin Email Spoof returns PERMISSION_DENIED', () => {
+test('Dirty Dozen #2: Unverified or Non-Admin Email Spoof returns PERMISSION_DENIED', () => {
   const spoofAdmin: AuthContext = {
     uid: 'attacker_99',
     email: 'saifaiman561@gmail.com',
     email_verified: false,
   };
   assert.equal(isAdmin(spoofAdmin), false);
+
+  const otherVerifiedEmail: AuthContext = {
+    uid: 'other_user_88',
+    email: 'other.user@gmail.com',
+    email_verified: true,
+    isDbAdmin: true,
+  };
+  assert.equal(isAdmin(otherVerifiedEmail), false);
+  assert.equal(isAdmin(verifiedAdmin), true);
 });
 
 test('Dirty Dozen #3: Identity Spoofing on Order (userId mismatch) returns PERMISSION_DENIED', () => {

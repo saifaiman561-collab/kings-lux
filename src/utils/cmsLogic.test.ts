@@ -5,13 +5,16 @@ import {
   ORDER_STATUS_LABELS,
   applyAdminTransferDecision,
   calculateOrderPaymentBreakdown,
+  compareSemver,
   computeProductDiscount,
   deleteCmsEntry,
   evaluateCartCoupon,
   formatPrice,
   formatWhatsAppWaMeUrl,
+  incrementSemanticVersion,
   normalizeAdminPasscode,
   normalizeStoreCmsData,
+  pickHighestVersion,
   promoteImageToPrimary,
   reorderListByIndex,
   sanitizeExternalUrl,
@@ -284,7 +287,7 @@ test('normalizeAdminPasscode converts Arabic-Indic digits and client CMS never e
     general: { adminPassword: '1234', version: '2.0.0' },
   });
   assert.equal(migrated.general.adminPassword, '');
-  assert.equal(migrated.general.version, '2.1.0');
+  assert.equal(migrated.general.version, '2.1.1');
 });
 
 test('formatWhatsAppWaMeUrl redirects Egyptian and international numbers accurately to 01043974346', () => {
@@ -360,5 +363,123 @@ test('adult store structure enforces exact 6 categories, removes Offers, and cen
   assert.equal(migrated.categories[0].name, 'الألعاب الزوجية');
   assert.equal(migrated.categories[5].name, 'مزلقات لزيادة المتعة');
 });
+
+test('v2.1.1 cleanup removes legacy oud/perfume/gift banners, unfinished placeholders, broken links, and duplicates', () => {
+  const dirtyPayload = {
+    general: {
+      version: '2.1.0',
+      logoUrl: 'not-a-valid-image-url',
+      unusedLegacyFlag: true,
+    },
+    banners: [
+      {
+        id: 'bnr-1',
+        title: 'KINGS LUX — للبالغين فوق 18 عاماً',
+        subtitle: 'تشكيلة خاصة',
+        imageUrl: '/assets/aistudio/file_00000000b0fc81f48afd5dd0de5077ed_5682389a.png',
+        linkType: 'category',
+        linkValue: 'cat-couples-games',
+        durationMs: 4500,
+        order: 1,
+        visible: true,
+      },
+      {
+        id: 'bnr-2',
+        title: 'ليالي العود والعنبر',
+        subtitle: 'تركيزات عطرية عالية الثبات وتغليف هدايا مذهب',
+        imageUrl: 'data:image/jpeg;base64,old',
+        linkType: 'category',
+        linkValue: 'cat-parfums',
+        durationMs: 4500,
+        order: 2,
+        visible: true,
+      },
+      {
+        id: 'bnr-1797061934419',
+        title: 'بانر جديد',
+        subtitle: 'وصف مختصر للبانر',
+        imageUrl: '/assets/aistudio/file_00000000b0fc81f48afd5dd0de5077ed_5682389a.png',
+        linkType: 'none',
+        linkValue: '',
+        durationMs: 4500,
+        order: 3,
+        visible: true,
+      },
+      {
+        id: 'bnr-1',
+        title: 'Duplicate Banner',
+        subtitle: 'dup',
+        imageUrl: 'broken',
+        linkType: 'none',
+        linkValue: '',
+        durationMs: 4500,
+        order: 4,
+        visible: true,
+      },
+    ],
+    homeBlocks: [
+      {
+        id: 'blk-mid-banner',
+        type: 'full_banner',
+        title: 'باقات الهدايا الملكية',
+        subtitle: 'تغليف مخملي فاخر مع كرت إهداء خاص',
+        buttonText: 'استكشف',
+        imageUrl: 'bad-url',
+        linkType: 'category',
+        linkValue: 'cat-gifts',
+        productSource: 'selected',
+        categoryId: 'cat-gifts',
+        productIds: ['prd-watch-1', 'prd-valid-1', 'prd-valid-1'],
+        bgTone: 'gold',
+        order: 1,
+        visible: true,
+      },
+      {
+        id: 'blk-parfums-grid',
+        type: 'product_grid',
+        title: 'تشكيلة المتجر المختارة',
+        subtitle: 'أسعار محدثة',
+        buttonText: 'عرض',
+        imageUrl: '',
+        linkType: 'category',
+        linkValue: 'cat-parfums',
+        productSource: 'selected',
+        categoryId: 'cat-lingerie',
+        productIds: [],
+        bgTone: 'black',
+        order: 2,
+        visible: true,
+      },
+    ],
+  };
+
+  const cleaned = normalizeStoreCmsData(dirtyPayload);
+  assert.equal(cleaned.general.version, '2.1.1');
+  assert.equal('unusedLegacyFlag' in cleaned.general, false);
+  assert.ok(cleaned.general.logoUrl.startsWith('/'));
+  assert.equal(cleaned.banners.length, 2);
+  assert.equal(cleaned.banners[1].id, 'bnr-2');
+  assert.equal(cleaned.banners[1].title.includes('العطور') || cleaned.banners[1].title.includes('العود'), false);
+  assert.equal(cleaned.banners.some((b) => b.id === 'bnr-1797061934419'), false);
+  assert.equal(cleaned.homeBlocks.some((b) => b.id === 'blk-parfums-grid'), false);
+  const midBlock = cleaned.homeBlocks.find((b) => b.id === 'blk-mid-banner');
+  assert.ok(midBlock);
+  assert.equal(midBlock?.title.includes('الهدايا الملكية'), false);
+  assert.deepEqual(midBlock?.productIds, ['prd-valid-1']);
+  assert.equal(cleaned.homeBlocks.find((b) => b.id === 'blk-selected-grid')?.linkValue, '/categories');
+});
+
+test('semantic version helpers compare, preserve higher remote versions, and auto-increment cleanly', () => {
+  assert.equal(compareSemver('2.1.2', '2.1.1'), 1);
+  assert.equal(compareSemver('2.1.0', '2.1.1'), -1);
+  assert.equal(pickHighestVersion('2.1.0', '2.1.3', '2.1.1'), '2.1.3');
+  assert.equal(incrementSemanticVersion('2.1.1', '2.1.1'), '2.1.2');
+  assert.equal(incrementSemanticVersion('2.1.4', '2.1.1'), '2.1.5');
+  assert.equal(incrementSemanticVersion('2.0.0', '2.1.1'), '2.1.2');
+
+  const preservedHigher = normalizeStoreCmsData({ general: { version: '2.1.5' } });
+  assert.equal(preservedHigher.general.version, '2.1.5');
+});
+
 
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 echo "=================================================="
-echo "  Kings Lux Store v2.1.0 — Installer"
+echo "  Kings Lux Store v2.1.1 — Installer"
 echo "=================================================="
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,6 +36,6 @@ echo "[4/4] Building production client bundle..."
 npm run build
 
 echo ""
-echo "Installation completed successfully for Kings Lux Store v2.1.0!"
+echo "Installation completed successfully for Kings Lux Store v2.1.1!"
 echo "Start production server:  NODE_ENV=production npm start"
 echo "Start development server: npm run dev"

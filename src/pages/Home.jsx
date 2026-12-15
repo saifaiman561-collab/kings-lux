@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ChevronLeft } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { BRAND_IDENTITY_IMAGE } from '../data/defaultStoreData';
+import { openSafeExternalUrl } from '../utils/cmsLogic';
 import ProductCard from '../components/ProductCard';
 import { ProductCardSkeleton, ProductGridSkeleton } from '../components/ProductCardSkeleton';
 import CmsIcon from '../components/CmsIcon';
@@ -102,7 +103,7 @@ export default function Home() {
     } else if (linkType === 'route') {
       navigate(linkValue);
     } else if (linkType === 'external') {
-      window.open(linkValue, '_blank', 'noopener,noreferrer');
+      openSafeExternalUrl(linkValue);
     }
   };
 
@@ -164,6 +165,12 @@ export default function Home() {
               <div
                 key={bnr.id}
                 onClick={() => handleLinkNavigation(bnr.linkType, bnr.linkValue)}
+                onKeyDown={(e) => {
+                  if (bnr.linkType !== 'none' && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    handleLinkNavigation(bnr.linkType, bnr.linkValue);
+                  }
+                }}
                 role={bnr.linkType !== 'none' ? 'button' : undefined}
                 tabIndex={bnr.linkType !== 'none' ? 0 : undefined}
                 className={`relative w-full shrink-0 aspect-[16/9] sm:aspect-[21/9] overflow-hidden ${
@@ -274,9 +281,11 @@ export default function Home() {
   return (
     <main className="mx-auto max-w-7xl px-3 sm:px-6 pt-3 pb-36 space-y-6">
       {/* Core ordered top sections: Banners Slider + Diamond Categories */}
-      {orderedTopSections.map((sec) =>
-        sec.id === 'banners' ? renderBannersSection() : renderCategoriesSection()
-      )}
+      {orderedTopSections.map((sec) => {
+        if (sec.id === 'banners') return renderBannersSection();
+        if (sec.id === 'categories') return renderCategoriesSection();
+        return null;
+      })}
 
       {/* Unlimited Repeatable CMS Home Blocks */}
       {flowBlocks.map((block, blockIdx) => {

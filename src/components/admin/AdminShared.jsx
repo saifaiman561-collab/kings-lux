@@ -17,18 +17,21 @@ export const inputCls =
 
 export function AdminImageField({ label, value, onChange }) {
   const [busy, setBusy] = useState(false);
+  const [fileError, setFileError] = useState('');
 
   const handleFile = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setBusy(true);
+    setFileError('');
     try {
       const dataUrl = await readImageFileAsDataUrl(file);
       onChange(dataUrl);
-    } catch {
-      // ignore invalid file
+    } catch (err) {
+      setFileError(err instanceof Error ? err.message : 'تعذر قراءة الصورة.');
     } finally {
       setBusy(false);
+      e.target.value = '';
     }
   };
 
@@ -64,6 +67,7 @@ export function AdminImageField({ label, value, onChange }) {
               صورة الشعار
             </button>
           </div>
+          {fileError && <p className="text-[10px] font-bold text-[#FF1744]">{fileError}</p>}
         </div>
       </div>
     </AdminField>

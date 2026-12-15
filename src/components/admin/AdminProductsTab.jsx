@@ -459,7 +459,7 @@ export default function AdminProductsTab({
       const currentName = (draftRef.current?.name || '').trim();
       const currentDesc = (draftRef.current?.description || '').trim();
       const shouldReplaceName = !currentName || currentName.startsWith('منتج جديد');
-      const shouldReplaceDesc = !currentDesc;
+      const shouldReplaceDesc = !currentDesc || currentDesc.startsWith('وصف تفصيلي للمنتج الجديد');
 
       const patch = {
         categoryId: suggestion.categoryId || draftRef.current?.categoryId || categories[0]?.id || '',
@@ -472,7 +472,7 @@ export default function AdminProductsTab({
       setAiResult({
         ...suggestion,
         categoryName: matchedCat?.name || suggestion.categoryId || 'بدون قسم',
-        appliedNameAndDesc: shouldReplaceName && shouldReplaceDesc,
+        appliedNameAndDesc: shouldReplaceName || shouldReplaceDesc,
       });
     } catch (err) {
       setAiError(

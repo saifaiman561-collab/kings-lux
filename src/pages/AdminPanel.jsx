@@ -81,6 +81,7 @@ export default function AdminPanel() {
     getAdminAuthHeaders,
     dbSyncStatus,
     syncReleaseAndSecurityToDb,
+    refreshDbReleaseStatus,
     firebaseUser,
     isFirebaseAdmin,
     authBusy,
@@ -115,6 +116,11 @@ export default function AdminPanel() {
       }
     };
   }, []);
+
+  // Refresh registered DB release status once on mount (instead of an always-on visitor listener)
+  useEffect(() => {
+    void refreshDbReleaseStatus?.();
+  }, [refreshDbReleaseStatus]);
 
   // Lock Admin Panel automatically whenever the user exits the admin route/page
   useEffect(() => {
@@ -293,12 +299,19 @@ export default function AdminPanel() {
 
   const handleManualDbSync = async () => {
     setImportFeedback('');
-    const res = await syncReleaseAndSecurityToDb();
-    if (res?.ok) {
-      setImportFeedback(`تم تسجيل آخر إصدار (v${APP_VERSION}) وتوثيق أمان لوحة الأدمن في قاعدة البيانات.`);
-    } else if (res?.error) {
-      setImportFeedback(res.error);
+    if (typeof beforeSaveHookRef.current === 'function') {
+      await beforeSaveHookRef.current();
     }
+    const cmsRes = await saveCmsChanges();
+    if (!cmsRes?.ok) {
+      setImportFeedback(cmsRes?.error || 'تعذر حفظ إعدادات المتجر في قاعدة البيانات.');
+      return;
+    }
+    if (!cmsRes.cloudSynced) {
+      setImportFeedback('يرجى ربط حساب الإدارة (Google) أولاً لتأكيد الحفظ في قاعدة البيانات.');
+      return;
+    }
+    setImportFeedback(`تم حفظ كامل المتجر وتثبيت الإصدار (v${APP_VERSION}) والأمان في قاعدة البيانات.`);
   };
 
   const handleImportFile = async (e) => {
@@ -603,7 +616,9 @@ export default function AdminPanel() {
               <span>
                 الإصدار المسجل:{' '}
                 <strong dir="ltr" className="text-[#F0C14B]">
-                  v{dbSyncStatus?.remoteVersion || APP_VERSION}
+                  {dbSyncStatus?.remoteVersion
+                    ? `v${dbSyncStatus.remoteVersion} (مؤكد في القاعدة)`
+                    : `v${APP_VERSION} (محلي — بانتظار المزامنة)`}
                 </strong>
               </span>
             </span>
@@ -617,8 +632,15 @@ export default function AdminPanel() {
               </span>
             </span>
           </div>
-          <span className="text-[10px] text-[#CDB8A4]/85" dir="ltr">
-            {dbSyncStatus?.connected ? 'DB CONNECTED' : 'SYNCING DB'}
+          <span
+            className={`text-[10px] ${dbSyncStatus?.error ? 'text-[#FF4FA3] font-bold' : 'text-[#CDB8A4]/85'}`}
+            dir={dbSyncStatus?.error ? 'rtl' : 'ltr'}
+          >
+            {dbSyncStatus?.error
+              ? dbSyncStatus.error
+              : dbSyncStatus?.connected
+                ? 'DB CONNECTED'
+                : 'SYNCING DB'}
           </span>
         </div>
 

@@ -33,6 +33,42 @@ export function formatWhatsAppWaMeUrl(
   return `https://wa.me/${digits}`;
 }
 
+export function sanitizeExternalUrl(rawUrl: unknown): string {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    if (
+      protocol === 'https:' ||
+      protocol === 'http:' ||
+      protocol === 'tel:' ||
+      protocol === 'mailto:'
+    ) {
+      return parsed.href;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+export function openSafeExternalUrl(rawUrl: unknown): boolean {
+  const safeHref = sanitizeExternalUrl(rawUrl);
+  if (!safeHref || typeof document === 'undefined') return false;
+  const anchor = document.createElement('a');
+  anchor.href = safeHref;
+  if (safeHref.startsWith('http://') || safeHref.startsWith('https://')) {
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+  }
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  return true;
+}
+
 export function reorderListByIndex<T>(list: T[], fromIndex: number, toIndex: number): T[] {
   if (
     fromIndex < 0 ||
@@ -196,6 +232,9 @@ export function normalizeStoreCmsData(raw: unknown): StoreCmsData {
   }
   if (!mergedGeneral.supportPhone || mergedGeneral.supportPhone === '01099887766') {
     mergedGeneral.supportPhone = '01043974346';
+  }
+  if (!mergedGeneral.vodafoneCashNumber || mergedGeneral.vodafoneCashNumber === '01099887766') {
+    mergedGeneral.vodafoneCashNumber = '01043974346';
   }
   if (
     !mergedGeneral.searchPlaceholder ||

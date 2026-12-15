@@ -39,7 +39,7 @@ export default function Cart() {
   } = useStore();
 
   const currency = cms.general.currency || 'ج.م';
-  const walletNumber = cms.general.vodafoneCashNumber || cms.general.supportPhone || '01099887766';
+  const walletNumber = cms.general.vodafoneCashNumber || cms.general.supportPhone || '01043974346';
   const walletHolder = cms.general.walletHolderName || cms.general.storeName || 'KINGS LUX STORE';
 
   const [couponInput, setCouponInput] = useState(appliedCoupon || '');

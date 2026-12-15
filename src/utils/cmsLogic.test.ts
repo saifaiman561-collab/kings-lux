@@ -14,6 +14,7 @@ import {
   normalizeStoreCmsData,
   promoteImageToPrimary,
   reorderListByIndex,
+  sanitizeExternalUrl,
   searchStoreProducts,
   sortProducts,
 } from './cmsLogic';
@@ -61,8 +62,9 @@ const SAMPLE_PRODUCTS: StoreProduct[] = [
   },
 ];
 
-test('DEFAULT_STORE_DATA ships with zero demo products', () => {
+test('DEFAULT_STORE_DATA ships with zero demo products and unified 50 EGP shipping fee', () => {
   assert.deepEqual(DEFAULT_STORE_DATA.products, []);
+  assert.equal(DEFAULT_STORE_DATA.general.shippingFee, 50);
 });
 
 test('formatPrice and computeProductDiscount calculate values accurately', () => {
@@ -294,10 +296,25 @@ test('formatWhatsAppWaMeUrl redirects Egyptian and international numbers accurat
   assert.equal(formatWhatsAppWaMeUrl(''), 'https://wa.me/201043974346');
 
   const upgraded = normalizeStoreCmsData({
-    general: { whatsappNumber: '201099887766', supportPhone: '01099887766' },
+    general: {
+      whatsappNumber: '201099887766',
+      supportPhone: '01099887766',
+      vodafoneCashNumber: '01099887766',
+    },
   });
   assert.equal(upgraded.general.whatsappNumber, '201043974346');
   assert.equal(upgraded.general.supportPhone, '01043974346');
+  assert.equal(upgraded.general.vodafoneCashNumber, '01043974346');
+  assert.equal(DEFAULT_STORE_DATA.general.vodafoneCashNumber, '01043974346');
+});
+
+test('sanitizeExternalUrl accepts safe schemes and blocks javascript/data URIs', () => {
+  assert.equal(sanitizeExternalUrl('https://kingslux.store/promo'), 'https://kingslux.store/promo');
+  assert.equal(sanitizeExternalUrl('tel:+201043974346'), 'tel:+201043974346');
+  assert.equal(sanitizeExternalUrl('mailto:info@kingslux.store'), 'mailto:info@kingslux.store');
+  assert.equal(sanitizeExternalUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeExternalUrl('data:text/html,<script>alert(1)</script>'), '');
+  assert.equal(sanitizeExternalUrl('not-a-valid-url'), '');
 });
 
 test('adult store structure enforces exact 6 categories, removes Offers, and centers WhatsApp in BottomNav', () => {

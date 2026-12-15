@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { BRAND_IDENTITY_IMAGE } from '../data/defaultStoreData';
-import { readImageFileAsDataUrl } from '../utils/cmsLogic';
+import { openSafeExternalUrl, readImageFileAsDataUrl } from '../utils/cmsLogic';
 import CmsIcon from '../components/CmsIcon';
 import PWAInstallBanner from '../components/PWAInstallBanner';
 
@@ -36,6 +36,7 @@ export default function AccountPage() {
   const [nameInput, setNameInput] = useState(profile.name || '');
   const [phoneInput, setPhoneInput] = useState(profile.phone || '');
   const [avatarInput, setAvatarInput] = useState(profile.avatarUrl || BRAND_IDENTITY_IMAGE);
+  const [avatarError, setAvatarError] = useState('');
 
   const [activeModal, setActiveModal] = useState(null); // 'share' | 'language' | null
 
@@ -47,6 +48,7 @@ export default function AccountPage() {
     setNameInput(profile.name || '');
     setPhoneInput(profile.phone || '');
     setAvatarInput(profile.avatarUrl || BRAND_IDENTITY_IMAGE);
+    setAvatarError('');
     setEditOpen(true);
   };
 
@@ -64,11 +66,14 @@ export default function AccountPage() {
   const handleAvatarUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setAvatarError('');
     try {
       const dataUrl = await readImageFileAsDataUrl(file);
       setAvatarInput(dataUrl);
-    } catch {
-      // ignore invalid file
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'تعذر قراءة الصورة المختارة.');
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -82,7 +87,7 @@ export default function AccountPage() {
       return;
     }
     if (row.actionType === 'external' && row.actionValue) {
-      window.open(row.actionValue, '_blank', 'noopener,noreferrer');
+      openSafeExternalUrl(row.actionValue);
       return;
     }
     if (row.actionType === 'modal') {
@@ -301,6 +306,9 @@ export default function AccountPage() {
                     />
                   </label>
                 </div>
+                {avatarError && (
+                  <p className="mt-1.5 text-[11px] font-bold text-[#FF1744]">{avatarError}</p>
+                )}
               </div>
             </div>
 

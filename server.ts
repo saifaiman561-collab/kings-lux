@@ -222,6 +222,11 @@ function clearSessionCookie(req: Request, res: Response): void {
 
 function checkRateLimit(ip: string): { allowed: boolean; retryAfterSec?: number } {
   const now = Date.now();
+  if (loginRateLimiter.size > 200) {
+    for (const [key, item] of loginRateLimiter.entries()) {
+      if (item.resetAt <= now) loginRateLimiter.delete(key);
+    }
+  }
   const windowMs = 10 * 60 * 1000;
   const maxAttempts = 10;
   const entry = loginRateLimiter.get(ip);
@@ -294,6 +299,9 @@ const EXPORT_EXCLUDED_DIRS = new Set([
   '.git',
   '.data',
   '.aistudio',
+  '.firebase',
+  'coverage',
+  'dev-dist',
   'dist',
   '.playwright-cli',
 ]);
@@ -303,6 +311,7 @@ const EXPORT_EXCLUDED_FILES = new Set([
   '.env.local',
   '.env.production',
   '.env.development',
+  'debug.keystore',
 ]);
 
 function collectProjectFiles(rootDir: string, currentDir = rootDir): string[] {
@@ -314,7 +323,13 @@ function collectProjectFiles(rootDir: string, currentDir = rootDir): string[] {
       if (EXPORT_EXCLUDED_DIRS.has(entry.name)) continue;
       results.push(...collectProjectFiles(rootDir, path.join(currentDir, entry.name)));
     } else if (entry.isFile()) {
-      if (EXPORT_EXCLUDED_FILES.has(entry.name) || entry.name.endsWith('.zip')) continue;
+      if (
+        EXPORT_EXCLUDED_FILES.has(entry.name) ||
+        entry.name.endsWith('.zip') ||
+        entry.name.endsWith('.keystore')
+      ) {
+        continue;
+      }
       results.push(path.join(currentDir, entry.name));
     }
   }
@@ -558,8 +573,15 @@ async function startServer() {
 
     loginRateLimiter.delete(clientIp);
 
+    const now = Date.now();
+    for (const [existingJti, existingRecord] of activeSessions.entries()) {
+      if (existingRecord.expiresAt <= now) {
+        activeSessions.delete(existingJti);
+      }
+    }
+
     const jti = crypto.randomBytes(24).toString('hex');
-    const expiresAt = Date.now() + SESSION_TTL_MS;
+    const expiresAt = now + SESSION_TTL_MS;
     activeSessions.set(jti, { jti, expiresAt });
 
     const token = signSessionToken(jti, expiresAt);
